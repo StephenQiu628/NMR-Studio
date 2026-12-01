@@ -37,8 +37,18 @@ extension Workbench {
         let gain = analysis.displayGain.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 1
         if gain != 1 { display.real = display.real.map { $0 * gain } }
 
+        let visibleOverlays = overlays.filter(\.visible).map { item in
+            PlotOverlay(id: item.id, name: item.name, spectrum: item.spectrum,
+                        colorHex: item.colorHex, scale: item.scale)
+        }
         var result = PlotState(spectrum: display, window: visible,
-                               title: dataset.name + "   /   " + dataset.format, gain: gain)
+                               title: dataset.name + "   /   " + dataset.format,
+                               gain: gain,
+                               viewGain: viewGain,
+                               primaryName: dataset.name,
+                               overlays: visibleOverlays,
+                               stackMode: stackMode,
+                               stackSpacing: stackSpacing)
 
         // Share an on-plot label when an older point mark and a fitted
         // component identify the same sampled line. Keep both source records.
@@ -94,9 +104,9 @@ extension Workbench {
                 }
                 let label: String
                 if let relative {
-                    label = String(format: "%.3g", relative)
+                    label = String(format: "%.2f", relative)
                 } else {
-                    label = area.isFinite ? String(format: "%+.3g a.u.·ppm", area) : "面积不可用"
+                    label = area.isFinite ? String(format: "%+.2f a.u.·ppm", area) : "面积不可用"
                 }
 
                 result.bands.append(band)

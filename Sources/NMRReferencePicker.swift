@@ -249,13 +249,18 @@ private struct NRSurface: View {
 private struct NRFrozen { let scope: NRScope, target: NRTarget }
 private struct NRGroup: Identifiable { let id: String, name: String }
 
+@MainActor
 struct NMRReferencePicker<Plot: View>: View {
+    @ObservedObject private var tutorial: StudioTutorial
+    let tutorialPeak: (ppm: Double, ordinate: Double)?
     @Binding var isReferencing: Bool
     @Environment(\.colorScheme) private var colorScheme
     let scope: NRScope, index: NRPeakIndex, targets: [NRTarget], radii: NRRadii
     let undoableID: UUID?, edits: NREditActions, map: (CGSize) -> NRPlotMap?, plot: () -> Plot
     let nucleusControls: AnyView?, plotHeader: AnyView?
-    init(isReferencing: Binding<Bool>, scope: NRScope, index: NRPeakIndex, targets: [NRTarget], radii: NRRadii = NRRadii(), undoableID: UUID?, edits: NREditActions, nucleusControls: AnyView? = nil, plotHeader: AnyView? = nil, map: @escaping (CGSize) -> NRPlotMap?, @ViewBuilder plot: @escaping () -> Plot) {
+    init(isReferencing: Binding<Bool>, scope: NRScope, index: NRPeakIndex, targets: [NRTarget], radii: NRRadii = NRRadii(), undoableID: UUID?, edits: NREditActions, nucleusControls: AnyView? = nil, plotHeader: AnyView? = nil, tutorial: StudioTutorial? = nil, tutorialPeak: (ppm: Double, ordinate: Double)? = nil, map: @escaping (CGSize) -> NRPlotMap?, @ViewBuilder plot: @escaping () -> Plot) {
+        self.tutorial = tutorial ?? .inactive
+        self.tutorialPeak = tutorialPeak
         _isReferencing = isReferencing; self.scope = scope; self.index = index; self.targets = targets; self.radii = radii; self.undoableID = undoableID; self.edits = edits; self.nucleusControls = nucleusControls; self.plotHeader = plotHeader; self.map = map; self.plot = plot
     }
 
@@ -297,6 +302,13 @@ struct NMRReferencePicker<Plot: View>: View {
     }
     private func hold(_ t: NRTarget) { if frozen == nil { frozen = NRFrozen(scope: scope, target: t) } }
     private func click(_ h: NRProbe) {
+        if let step = tutorial.step {
+            guard step == .pickReference else { return }
+            guard let peak = h.peak, peak.maximum, abs(peak.rawPPM - 7.30) <= 0.01 else {
+                tutorial.retry("请点击高亮区域里的峰顶，看到青色吸附圆点后再松开。")
+                return
+            }
+        }
         do {
             let t = try currentTarget(), mode = effective
             guard mode != .typed else { return }
@@ -307,6 +319,7 @@ struct NMRReferencePicker<Plot: View>: View {
             let marks = first.map { [$0, mark] } ?? [mark]
             let measured = try NRPick.measure(mode, marks: marks, offset: scope.offsetPPM)
             hold(t); pick = measured; first = nil; acknowledged = false; message = ""
+            tutorial.advance(from: .pickReference, to: .applyReference)
         } catch { message = error.localizedDescription }
     }
     private func stageTyped() {
@@ -439,12 +452,24 @@ struct NMRReferencePicker<Plot: View>: View {
         VStack(alignment: .leading, spacing: 18) {
             choiceMenu("参考溶剂", value: group == "custom" ? "自定义参考" : (groups.first { $0.id == group }?.name ?? "请选择参考溶剂")) {
                 choiceItem("请选择…", selected: group.isEmpty) { group = "" }
+                    .disabled(tutorial.step != nil)
                 ForEach(groups) { g in
-                    choiceItem(g.name, selected: group == g.id) { group = g.id }
+                    choiceItem(g.name, selected: group == g.id) {
+                        if tutorial.step == .selectSolvent && g.id != "s:cdcl3" {
+                            tutorial.retry("练习谱的溶剂是氘代氯仿。请重新展开「参考溶剂」，选择 CDCl₃。")
+                        } else {
+                            group = g.id
+                        }
+                    }
+                    .accessibilityIdentifier("reference.solvent." + g.id)
                 }
                 Divider()
                 choiceItem("自定义…", selected: group == "custom") { group = "custom" }
+                    .disabled(tutorial.step != nil)
             }
+            .disabled(tutorial.step != nil && tutorial.step != .selectSolvent)
+            .padding(tutorial.step == .selectSolvent ? 5 : 0)
+            .studioTourTarget(tutorial.step == .selectSolvent ? .solventSelection : nil)
             if group == "custom" {
                 entryField("标准名称", text: $customName, prompt: "输入参考物名称")
                 entryField("参考溶剂（可选）", text: $customSolvent, prompt: "输入参考介质")
@@ -460,12 +485,20 @@ struct NMRReferencePicker<Plot: View>: View {
                         choiceItem(referenceLabel(t), selected: lineID == t.id) { lineID = t.id }
                     }
                 }
-                .disabled(group.isEmpty)
+                .disabled(group.isEmpty || tutorial.step != nil)
             }
             if let t = target, !t.note.isEmpty { note(t.note) }
         }
         .disabled(frozen != nil)
-        .onChange(of: group) { _ in lineID = "" }
+        .onChange(of: group) { selectedGroup in
+            if tutorial.step == .selectSolvent, selectedGroup == "s:cdcl3",
+               let site = available.first(where: { $0.id == "cdcl3.proton.ch" }) {
+                lineID = site.id
+                tutorial.advance(from: .selectSolvent, to: .pickReference)
+            } else {
+                lineID = ""
+            }
+        }
     }
 
     private var acquisition: some View {
@@ -539,15 +572,17 @@ struct NMRReferencePicker<Plot: View>: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(minHeight: 36, alignment: .leading)
             }
+            let applyDisabled = !canApply || (tutorial.step != nil && tutorial.step != .applyReference)
             Button(action: apply) {
                 Text("应用定标")
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundColor(colorScheme == .dark ? colors.background : .white)
+                    .foregroundColor(applyDisabled ? colors.secondary : (colorScheme == .dark ? colors.background : .white))
                     .frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(!canApply)
-            if frozen != nil {
+            .disabled(applyDisabled)
+            .accessibilityIdentifier("reference.apply")
+            if frozen != nil && tutorial.step == nil {
                 note("参考已锁定；重新选点可更改。")
                 Button {
                     clearPick(); message = ""
@@ -560,49 +595,58 @@ struct NMRReferencePicker<Plot: View>: View {
     }
 
     private var sidebar: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("溶剂参考").font(.system(size: 24, weight: .semibold))
-                    if let nucleusControls {
-                        nucleusControls
-                            .font(.system(size: 17))
-                            .controlSize(.large)
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                            .disabled(frozen != nil)
+        ScrollViewReader { scroll in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("溶剂参考").font(.system(size: 24, weight: .semibold))
+                        if let nucleusControls {
+                            nucleusControls
+                                .font(.system(size: 17))
+                                .controlSize(.large)
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .disabled(frozen != nil)
+                        }
                     }
-                }
-                if isReferencing {
+                    if isReferencing {
+                        Divider().overlay(colors.border)
+                        chooser
+                        Divider().overlay(colors.border)
+                        acquisition.disabled(tutorial.step != nil)
+                        Divider().overlay(colors.border)
+                        confirmation
+                            .padding(tutorial.step == .applyReference ? 5 : 0)
+                            .studioTourTarget(tutorial.step == .applyReference ? .referenceApply : nil)
+                            .id("reference-confirmation")
+                    }
+                    if !message.isEmpty {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "info.circle").foregroundColor(colors.accent)
+                            note(statusMessage).textSelection(.enabled)
+                        }
+                    }
                     Divider().overlay(colors.border)
-                    chooser
-                    Divider().overlay(colors.border)
-                    acquisition
-                    Divider().overlay(colors.border)
-                    confirmation
-                }
-                if !message.isEmpty {
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "info.circle").foregroundColor(colors.accent)
-                        note(statusMessage).textSelection(.enabled)
+                    HStack(spacing: 10) {
+                        Button(action: undo) {
+                            Text("撤销上次定标").frame(maxWidth: .infinity, minHeight: 36)
+                        }
+                        .disabled(undoableID == nil)
+                        Button {
+                            isReferencing.toggle()
+                        } label: {
+                            Text(isReferencing ? "退出参考" : "开始选参考峰")
+                                .frame(maxWidth: .infinity, minHeight: 36)
+                        }
                     }
+                    .buttonStyle(.bordered)
+                    .disabled(tutorial.step != nil)
                 }
-                Divider().overlay(colors.border)
-                HStack(spacing: 10) {
-                    Button(action: undo) {
-                        Text("撤销上次定标").frame(maxWidth: .infinity, minHeight: 36)
-                    }
-                    .disabled(undoableID == nil)
-                    Button {
-                        isReferencing.toggle()
-                    } label: {
-                        Text(isReferencing ? "退出参考" : "开始选参考峰")
-                            .frame(maxWidth: .infinity, minHeight: 36)
-                    }
-                }
-                .buttonStyle(.bordered)
+                .padding(18)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
             }
-            .padding(18)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .onChange(of: tutorial.step) { step in
+                if step == .applyReference { scroll.scrollTo("reference-confirmation", anchor: .center) }
+            }
         }
         .frame(width: StudioColors.sidebarWidth)
         .frame(maxHeight: .infinity, alignment: .top)
@@ -621,7 +665,20 @@ struct NMRReferencePicker<Plot: View>: View {
             // before the expanding frame and never to the surrounding HStack.
             plot().overlay {
                 if isReferencing {
-                    NRSurface(index: index, radii: radii, offset: scope.offsetPPM, makeMap: map, live: pick == nil && effective != .typed, snap: effective != .freeClick, marks: pick?.marks ?? first.map { [$0] } ?? [], measured: pick?.observedPPM, clicked: click)
+                    NRSurface(index: index, radii: radii, offset: scope.offsetPPM, makeMap: map, live: pick == nil && effective != .typed && (tutorial.step == nil || tutorial.step == .pickReference), snap: effective != .freeClick, marks: pick?.marks ?? first.map { [$0] } ?? [], measured: pick?.observedPPM, clicked: click)
+                }
+            }
+            .overlay {
+                if tutorial.step == .pickReference, let peak = tutorialPeak {
+                    GeometryReader { geometry in
+                        if let m = map(geometry.size) {
+                            Color.clear.frame(width: 56, height: 56)
+                                .studioTourTarget(.referencePlot)
+                                .position(x: m.x(peak.ppm), y: m.y(peak.ordinate))
+                        }
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

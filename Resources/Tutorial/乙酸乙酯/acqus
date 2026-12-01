@@ -1,0 +1,19 @@
+##TITLE= Synthetic teaching FID: ethyl acetate in CDCl3
+##JCAMPDX= 5.00
+##DATA TYPE= Parameter Values
+$$ Simulated, not an experimental acquisition. Uniform +0.040 ppm reference offset.
+$$ Before the offset: CHCl3 7.26 ppm (s), ethyl acetate 4.12 (q), 2.05 (s), 1.26 (t).
+$$ 7.1 Hz coupling, 1.35 Hz linewidth, arbitrary analyte areas 2:3:3.
+##$AQ_mod= 3
+##$TD= 16384
+##$SW_h= 4400
+##$SFO1= 400.0018
+##$BF1= 400
+##$O1= 1800
+##$NUC1= <1H>
+##$SOLVENT= <CDCl3>
+##$DTYPA= 0
+##$BYTORDA= 0
+##$DIGMOD= 0
+##$GRPDLY= 0
+##END=

@@ -10,6 +10,7 @@ struct QuantitationSheet: View {
     private let initial: ClosedRange<Double>
     private let limits: ClosedRange<Double>
     private let initialTarget: Double?
+    private let teaching: Bool
     private let onSave: (ClosedRange<Double>, Double?) -> Void
 
     // nil means untouched: use the original Double directly on save.
@@ -18,11 +19,12 @@ struct QuantitationSheet: View {
     @State private var targetDraft: String? = nil
     @State private var useReference: Bool
 
-    init(initial: ClosedRange<Double>, limits: ClosedRange<Double>, initialTarget: Double?,
+    init(initial: ClosedRange<Double>, limits: ClosedRange<Double>, initialTarget: Double?, teaching: Bool = false,
          onSave: @escaping (ClosedRange<Double>, Double?) -> Void) {
         self.initial = initial
         self.limits = limits
         self.initialTarget = initialTarget
+        self.teaching = teaching
         self.onSave = onSave
         _useReference = State(initialValue: initialTarget != nil)
     }
@@ -99,8 +101,7 @@ struct QuantitationSheet: View {
     }
 
     var body: some View {
-        let checked = validation
-        return VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 10) {
             Text("编辑积分区间").font(.headline)
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 7) {
                 GridRow {
@@ -114,11 +115,28 @@ struct QuantitationSheet: View {
                         .accessibilityLabel(Text("端点 B，单位 ppm"))
                 }
             }
+            .disabled(teaching)
             Text("允许范围：\(display(limits.lowerBound)) 至 \(display(limits.upperBound)) ppm。")
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Divider()
+            referenceControls
+        }
+        .textFieldStyle(.roundedBorder)
+        .frame(width: 388, alignment: .leading)
+        .padding(16)
+        .frame(width: teaching ? 774 : nil, alignment: .trailing)
+    }
+
+    private var isTrainingTarget: Bool {
+        if case let .valid(region, target) = validation { return target == 3 && region == initial }
+        return false
+    }
+
+    private var referenceControls: some View {
+        let checked = validation
+        return VStack(alignment: .leading, spacing: 10) {
             Toggle("将本积分设为定量参照", isOn: $useReference)
             if useReference {
                 HStack(spacing: 10) {
@@ -137,18 +155,35 @@ struct QuantitationSheet: View {
             HStack {
                 Spacer()
                 Button("取消") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
+                    .keyboardShortcut(teaching ? nil : .cancelAction)
                 Button("保存") {
                     guard case let .valid(region, target) = validation else { return }
+                    guard !teaching || isTrainingTarget else { return }
                     onSave(region, target)
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(!checked.isValid)
+                .disabled(!checked.isValid || (teaching && !isTrainingTarget))
             }
         }
-        .textFieldStyle(.roundedBorder)
-        .frame(width: 388, alignment: .leading)
-        .padding(16)
+        .padding(teaching ? 8 : 0)
+        .studioTourTarget(teaching ? .hydrogenForm : nil)
+    }
+}
+
+
+/// Sheets use their own hosting window, so resolve target coordinates there.
+struct StudioTutorialSheetGuide: ViewModifier {
+    @ObservedObject var tutorial: StudioTutorial
+    let step: StudioTutorial.Step
+    let endTutorial: () -> Void
+    @Environment(\.locale) private var locale
+
+    func body(content: Content) -> some View {
+        content.studioTourOverlay(target: tutorial.step == step ? step.target : nil,
+                                  step: tutorial.stepNumber, total: tutorial.stepCount,
+                                  title: tutorial.stepTitle,
+                                  instruction: tutorial.instruction(locale: locale),
+                                  finish: false, onExit: endTutorial)
     }
 }

@@ -3,6 +3,14 @@ import SwiftUI
 
 enum Tool: String, CaseIterable { case zoom = "缩放", peak = "标峰", integral = "积分" }
 
+struct PlotOverlay: Identifiable {
+    let id: UUID
+    var name: String
+    var spectrum: Spectrum
+    var colorHex: UInt32
+    var scale: Double
+}
+
 struct PlotState {
     var spectrum: Spectrum
     var window: ClosedRange<Double>
@@ -13,6 +21,11 @@ struct PlotState {
     var selectedPeak: Double? = nil
     var selectedBand: ClosedRange<Double>? = nil
     var gain: Double = 1
+    var viewGain: Double = 1
+    var primaryName: String = ""
+    var overlays: [PlotOverlay] = []
+    var stackMode: StackDisplayMode = .stacked
+    var stackSpacing: Double = 0.28
     var bandIDs: [UUID] = []
     var selectedBandID: UUID? = nil
 
@@ -30,7 +43,7 @@ struct PlotState {
             !spectrum.real.isEmpty && spectrum.real.count == spectrum.ppm.count
     }
 
-    var ordinateSpan: (low: Double, width: Double) {
+    var baseOrdinateSpan: (low: Double, width: Double) {
         guard canPlot else { return (0, 1) }
         let first = spectrum.nearest(window.upperBound)
         let last = spectrum.nearest(window.lowerBound)
@@ -41,6 +54,18 @@ struct PlotState {
         }
         let width = high - low
         return (low, width.isFinite && width > 0 ? width : 1)
+    }
+
+    var ordinateSpan: (low: Double, width: Double) {
+        let base = baseOrdinateSpan
+        let vg = (viewGain.isFinite && viewGain > 0) ? viewGain : 1.0
+        let scaledLow = base.low / vg
+        var scaledWidth = base.width / vg
+        if !overlays.isEmpty && stackMode == .stacked {
+            let spacing = max(0.08, min(1.0, stackSpacing))
+            scaledWidth += Double(overlays.count) * scaledWidth * spacing
+        }
+        return (scaledLow, scaledWidth.isFinite && scaledWidth > 0 ? scaledWidth : 1)
     }
 }
 
@@ -103,6 +128,12 @@ struct Plot: NSViewRepresentable {
     var reportProblem: (String) -> Void = { _ in }
     var onIntegralSelection: ((UUID) -> Void)? = nil
     var integralEditing: ((UUID) -> PlotIntegralEdit?)? = nil
+    var onGainChange: ((Double) -> Void)? = nil
+    var onPan: ((Double) -> Void)? = nil
+    var onZoom: ((Double, Double?) -> Void)? = nil
+    var onResetZoom: (() -> Void)? = nil
+    var onResetGain: (() -> Void)? = nil
+    var onAddOverlay: (() -> Void)? = nil
 
     private func updateAppearance(_ view: PlotView) {
         let name: NSAppearance.Name = colorScheme == .dark ? .darkAqua : .aqua
@@ -124,6 +155,12 @@ struct Plot: NSViewRepresentable {
         updateAppearance(view)
         view.onIntegralSelection = onIntegralSelection
         view.integralEditing = integralEditing
+        view.onGainChange = onGainChange
+        view.onPan = onPan
+        view.onZoom = onZoom
+        view.onResetZoom = onResetZoom
+        view.onResetGain = onResetGain
+        view.onAddOverlay = onAddOverlay
         view.tool = tool
         view.update(data)
         view.select = select
@@ -148,6 +185,12 @@ final class PlotView: NSView {
         }
     }
     var select: ((Tool, ClosedRange<Double>) -> Void)?
+    var onGainChange: ((Double) -> Void)?
+    var onPan: ((Double) -> Void)?
+    var onZoom: ((Double, Double?) -> Void)?
+    var onResetZoom: (() -> Void)?
+    var onResetGain: (() -> Void)?
+    var onAddOverlay: (() -> Void)?
     var onIntegralSelection: ((UUID) -> Void)? {
         didSet {
             if (oldValue == nil) != (onIntegralSelection == nil) {
@@ -168,11 +211,29 @@ final class PlotView: NSView {
         }
     }
 
+    private static func overlaysDiffer(_ a: PlotState?, _ b: PlotState?) -> Bool {
+        guard a?.stackMode == b?.stackMode,
+              a?.stackSpacing == b?.stackSpacing,
+              a?.viewGain == b?.viewGain else { return true }
+        let lhs = a?.overlays ?? []
+        let rhs = b?.overlays ?? []
+        guard lhs.count == rhs.count else { return true }
+        for i in lhs.indices {
+            if lhs[i].id != rhs[i].id || lhs[i].scale != rhs[i].scale ||
+               lhs[i].colorHex != rhs[i].colorHex || lhs[i].name != rhs[i].name {
+                return true
+            }
+        }
+        return false
+    }
+
     var state: PlotState? {
         didSet {
+            let overlaysChanged = Self.overlaysDiffer(oldValue, state)
             let axesChanged = oldValue?.window != state?.window ||
                 oldValue?.spectrum.ppm != state?.spectrum.ppm ||
-                oldValue?.spectrum.real != state?.spectrum.real
+                oldValue?.spectrum.real != state?.spectrum.real ||
+                overlaysChanged
             if axesChanged || oldValue?.gain != state?.gain ||
                 oldValue?.bands != state?.bands || oldValue?.bandIDs != state?.bandIDs ||
                 oldValue?.bandLabels != state?.bandLabels {
@@ -474,9 +535,104 @@ final class PlotView: NSView {
             return
         }
         guard field.contains(p), state?.canPlot == true else { return }
+        if event.clickCount == 2, let onResetZoom {
+            onResetZoom()
+            return
+        }
         start = p.x
         end = p.x
     }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard state?.canPlot == true else { super.scrollWheel(with: event); return }
+        let p = convert(event.locationInWindow, from: nil)
+        guard bounds.contains(p) else { super.scrollWheel(with: event); return }
+
+        let dx = event.scrollingDeltaX
+        let dy = event.scrollingDeltaY
+        let hasPrecise = event.hasPreciseScrollingDeltas
+
+        // Horizontal two-finger swipe -> pan X window
+        if abs(dx) > abs(dy) * 1.15 && abs(dx) > 0.3, let onPan {
+            let divisor: CGFloat = hasPrecise ? max(220, field.width) : 28
+            let fraction = Double(dx / divisor)
+            if abs(fraction) > 1e-4 { onPan(fraction) }
+            return
+        }
+
+        // Option + vertical scroll -> zoom X around pointer
+        if event.modifierFlags.contains(.option), abs(dy) > 0.1, let onZoom {
+            let step = hasPrecise ? Double(dy) * 0.006 : Double(dy) * 0.06
+            let factor = exp(-step)
+            let anchor = field.contains(p) ? ppm(p.x) : nil
+            onZoom(factor, anchor)
+            return
+        }
+
+        // Default vertical scroll -> Y-axis vertical gain (MestReNova / TopSpin style)
+        if abs(dy) > 0.1, let onGainChange {
+            let step = hasPrecise ? Double(dy) * 0.008 : Double(dy) * 0.09
+            let factor = exp(step)
+            onGainChange(factor)
+            return
+        }
+        super.scrollWheel(with: event)
+    }
+
+    override func magnify(with event: NSEvent) {
+        guard state?.canPlot == true, let onZoom else { super.magnify(with: event); return }
+        let p = convert(event.locationInWindow, from: nil)
+        let factor = exp(-Double(event.magnification))
+        let anchor = field.contains(p) ? ppm(p.x) : nil
+        onZoom(factor, anchor)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard state?.canPlot == true, !forPDF else { return nil }
+        let menu = NSMenu()
+        if onResetZoom != nil {
+            let item = NSMenuItem(title: "恢复全谱", action: #selector(contextResetZoom), keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+        }
+        if onZoom != nil {
+            let zoomIn = NSMenuItem(title: "放大当前范围", action: #selector(contextZoomIn), keyEquivalent: "")
+            zoomIn.target = self
+            menu.addItem(zoomIn)
+            let zoomOut = NSMenuItem(title: "缩小当前范围", action: #selector(contextZoomOut), keyEquivalent: "")
+            zoomOut.target = self
+            menu.addItem(zoomOut)
+        }
+        menu.addItem(.separator())
+        if onGainChange != nil {
+            let up = NSMenuItem(title: "增大垂直峰高 (×1.5)", action: #selector(contextGainUp), keyEquivalent: "")
+            up.target = self
+            menu.addItem(up)
+            let down = NSMenuItem(title: "减小垂直峰高 (÷1.5)", action: #selector(contextGainDown), keyEquivalent: "")
+            down.target = self
+            menu.addItem(down)
+        }
+        if onResetGain != nil {
+            let reset = NSMenuItem(title: "重置垂直强度 (×1)", action: #selector(contextResetGain), keyEquivalent: "")
+            reset.target = self
+            menu.addItem(reset)
+        }
+        if onAddOverlay != nil {
+            menu.addItem(.separator())
+            let add = NSMenuItem(title: "添加对比谱图（叠谱）…", action: #selector(contextAddOverlay), keyEquivalent: "")
+            add.target = self
+            menu.addItem(add)
+        }
+        return menu.items.isEmpty ? nil : menu
+    }
+
+    @objc private func contextResetZoom() { onResetZoom?() }
+    @objc private func contextZoomIn() { onZoom?(0.5, nil) }
+    @objc private func contextZoomOut() { onZoom?(2.0, nil) }
+    @objc private func contextGainUp() { onGainChange?(1.5) }
+    @objc private func contextGainDown() { onGainChange?(1.0 / 1.5) }
+    @objc private func contextResetGain() { onResetGain?() }
+    @objc private func contextAddOverlay() { onAddOverlay?() }
 
     override func mouseDragged(with event: NSEvent) {
         if consumesIntegralDrag {
@@ -661,10 +817,12 @@ final class PlotView: NSView {
         NSGraphicsContext.saveGraphicsState()
         NSBezierPath(rect: r).addClip()
         if interactive { p.drawSelectedIntegral(state: s, field: r, color: c.selection) }
+        drawOverlays(s, g, c)
         c.trace.setStroke()
         trace(s, g).stroke()
         p.drawTraceTicks(color: c.peak, selected: interactive ? s.selectedPeak : nil)
         NSGraphicsContext.restoreGraphicsState()
+        drawOverlayLegend(s, g, c)
 
         p.drawPeakStrip(colors: c)
         p.drawIntegrals(state: s, color: c.integral, showSelection: interactive)
@@ -689,6 +847,99 @@ final class PlotView: NSView {
             drawIntegralDragTooltip(s, g, c)
         }
         p.drawHeader(heading, color: c.text)
+    }
+
+    private func overlayColor(_ hex: UInt32, alpha: CGFloat = 1.0) -> NSColor {
+        NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
+                green: CGFloat((hex >> 8) & 0xFF) / 255,
+                blue: CGFloat(hex & 0xFF) / 255,
+                alpha: alpha)
+    }
+
+    private func drawOverlays(_ s: PlotState, _ g: PlotGeometry, _ c: PlotPalette) {
+        guard !s.overlays.isEmpty else { return }
+        let w = s.window
+        let base = s.baseOrdinateSpan
+        let vg = (s.viewGain.isFinite && s.viewGain > 0) ? s.viewGain : 1.0
+        let primaryPeak = max(1e-12, base.width)
+        let stepOffset = (base.width / vg) * max(0.08, min(1.0, s.stackSpacing))
+
+        for (index, overlay) in s.overlays.enumerated() {
+            let data = overlay.spectrum
+            guard !data.ppm.isEmpty, data.ppm.count == data.real.count else { continue }
+            var first = data.nearest(w.upperBound), last = data.nearest(w.lowerBound)
+            if first > 0 && data.ppm[first] < w.upperBound { first -= 1 }
+            if last < data.ppm.count - 1 && data.ppm[last] > w.lowerBound { last += 1 }
+            guard first <= last else { continue }
+
+            // Normalize overlay peak height to primary spectrum scale for meaningful visual comparison.
+            var oLow = 0.0, oHigh = 0.0
+            for v in data.real[first...last] where v.isFinite {
+                oLow = min(oLow, v); oHigh = max(oHigh, v)
+            }
+            let oSpan = max(1e-12, oHigh - oLow)
+            let normFactor = (primaryPeak / oSpan) * overlay.scale
+            let yOffset = s.stackMode == .stacked ? Double(index + 1) * stepOffset : 0.0
+
+            let path = NSBezierPath()
+            var penDown = false
+            var j = first
+            while j <= last {
+                let column = floor(g.x(data.ppm[j], in: w))
+                var k = j + 1, a = j, b = j
+                while k <= last && floor(g.x(data.ppm[k], in: w)) == column {
+                    if data.real[k] < data.real[a] { a = k }
+                    if data.real[k] > data.real[b] { b = k }
+                    k += 1
+                }
+                var previous = -1
+                for i in [j, min(a, b), max(a, b), k - 1] where i != previous {
+                    previous = i
+                    let val = data.real[i] * normFactor + yOffset
+                    let pt = CGPoint(x: g.x(data.ppm[i], in: w), y: g.y(val))
+                    guard pt.x.isFinite, pt.y.isFinite else { penDown = false; continue }
+                    if penDown { path.line(to: pt) } else { path.move(to: pt); penDown = true }
+                }
+                j = k
+            }
+            path.lineWidth = s.stackMode == .stacked ? 1.2 : 1.1
+            overlayColor(overlay.colorHex, alpha: s.stackMode == .stacked ? 0.95 : 0.85).setStroke()
+            path.stroke()
+        }
+    }
+
+    private func drawOverlayLegend(_ s: PlotState, _ g: PlotGeometry, _ c: PlotPalette) {
+        guard !s.overlays.isEmpty else { return }
+        let r = g.field
+        guard r.width > 180, r.height > 80 else { return }
+        let font = PlotInk.font(13)
+        let entries: [(String, NSColor)] = [(s.primaryName.isEmpty ? "主谱" : s.primaryName, c.trace)] +
+            s.overlays.map { ($0.name, overlayColor($0.colorHex)) }
+        let rowHeight: CGFloat = 19
+        let maxTextWidth: CGFloat = min(220, r.width * 0.35)
+        let measured = entries.map { (PlotInk.fitted($0.0, font: font, width: maxTextWidth), $0.1) }
+        let boxWidth = (measured.map { PlotInk.measure($0.0, font).width }.max() ?? 60) + 34
+        let boxHeight = CGFloat(measured.count) * rowHeight + 12
+        let box = CGRect(x: r.maxX - boxWidth - 10, y: r.maxY - boxHeight - 8, width: boxWidth, height: boxHeight)
+
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        let bg = NSBezierPath(roundedRect: box, xRadius: 6, yRadius: 6)
+        c.background.withAlphaComponent(forPDF ? 0.94 : 0.86).setFill()
+        bg.fill()
+        c.grid.setStroke()
+        bg.lineWidth = 0.8
+        bg.stroke()
+
+        // Draw top-to-bottom in stack order (top overlay first, primary at bottom)
+        let ordered = s.stackMode == .stacked ? measured.reversed() : Array(measured)
+        for (idx, item) in ordered.enumerated() {
+            let y = box.maxY - 6 - CGFloat(idx + 1) * rowHeight + 3
+            let swatch = CGRect(x: box.minX + 10, y: y + 5, width: 12, height: 3)
+            item.1.setFill()
+            NSBezierPath(roundedRect: swatch, xRadius: 1.5, yRadius: 1.5).fill()
+            PlotInk.draw(item.0, at: CGPoint(x: box.minX + 27, y: y), font: font, color: c.text)
+        }
     }
 
     static func pdf(_ state: PlotState, to url: URL) throws {

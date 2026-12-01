@@ -32,6 +32,10 @@ struct UISmoke {
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: width, height: height),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: theme == "light" ? .aqua : .darkAqua)
+        if args.contains("--tutorial") {
+            try TutorialUICheck.run(w: w, window: window, destination: destination)
+            return
+        }
         let view = NSHostingView(rootView: StudioView(w: w, initialTool: mode))
         view.frame = CGRect(x: 0, y: 0, width: width, height: height)
         view.autoresizingMask = [.width, .height]

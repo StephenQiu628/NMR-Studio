@@ -17,10 +17,10 @@ public enum NMRSimpleTool: String, CaseIterable, Hashable, Identifiable, Sendabl
 
     public var hint: String {
         switch self {
-        case .zoom: return "拖选放大，⌘0 恢复全谱。"
-        case .solventReference: return "点选溶剂峰并确认参考值。"
-        case .integral: return "拖选区间；点选括线，拖动端点。"
-        case .markPeaks: return "框选峰组，可连续标峰后审阅。"
+        case .zoom: return "拖选放大 · 双指滑动平移 · 滚轮调峰高 · 双击或 ⌘0 恢复全谱"
+        case .solventReference: return "点选溶剂峰并确认参考值 · 滚轮可调峰高"
+        case .integral: return "拖选区间 · 点选括线可拖动端点 · 滚轮调峰高"
+        case .markPeaks: return "框选峰组，可连续标峰后在右侧审阅 · 滚轮调峰高"
         }
     }
 
@@ -143,7 +143,33 @@ private struct StudioToolbarButtonStyle: ButtonStyle {
 public struct NMRPrimaryControls<Scope, Workspace: View>: View {
     @Binding private var tool: NMRSimpleTool
     @State private var showingExports = false
+    @State private var choosingPracticeFile = false
+    private var teachingStep: StudioTutorial.Step?
+
+    func teaching(_ step: StudioTutorial.Step?) -> Self {
+        var view = self
+        view.teachingStep = step
+        return view
+    }
+
+    private func permits(_ item: NMRSimpleTool) -> Bool {
+        guard isTeaching else { return true }
+        switch item {
+        case .integral: return canChooseIntegral
+        case .markPeaks: return teachingStep == .choosePeaks
+        case .solventReference: return teachingStep == .chooseReference
+        case .zoom: return false
+        }
+    }
+
+    private func toolTarget(_ item: NMRSimpleTool) -> StudioTourTarget? {
+        guard isTeaching, permits(item) else { return nil }
+        return teachingStep?.target
+    }
     @Environment(\.colorScheme) private var colorScheme
+    private let isTeaching: Bool
+    private let canChooseIntegral: Bool
+    private let startTutorial: (() -> Void)?
     private let hasDocument: Bool
     private let status: String
     private let isBusy: Bool
@@ -156,7 +182,8 @@ public struct NMRPrimaryControls<Scope, Workspace: View>: View {
     private let workspace: @MainActor (NMRSimpleTool) -> Workspace
 
     public init(tool: Binding<NMRSimpleTool>, hasDocument: Bool, status: String,
-                isBusy: Bool = false,
+                isBusy: Bool = false, isTeaching: Bool = false, canChooseIntegral: Bool = false,
+                startTutorial: (() -> Void)? = nil,
                 liveScope: @escaping @MainActor () -> Scope?, open: @escaping @MainActor () -> Void,
                 save: @escaping @MainActor (Scope) -> Void, existingExports: [NMRPrimaryExportItem<Scope>],
                 professionalText: @escaping @MainActor (Scope) -> Void, tools: NMRToolCallbacks<Scope>,
@@ -165,6 +192,9 @@ public struct NMRPrimaryControls<Scope, Workspace: View>: View {
         self.hasDocument = hasDocument
         self.status = status
         self.isBusy = isBusy
+        self.isTeaching = isTeaching
+        self.canChooseIntegral = canChooseIntegral
+        self.startTutorial = startTutorial
         self.liveScope = liveScope
         self.openDocument = open
         self.saveDocument = save
@@ -177,11 +207,24 @@ public struct NMRPrimaryControls<Scope, Workspace: View>: View {
     private func files(width: CGFloat) -> some View {
         HStack(spacing: 4) {
             // Scene commands own ⌘O and ⌘S; don't register duplicate shortcuts.
-            Button(action: openDocument) {
+            Button {
+                if teachingStep == .openPractice { choosingPracticeFile = true }
+                else { openDocument() }
+            } label: {
                 StudioToolbarFace(title: "打开", symbol: "folder", width: width)
             }
             .help("打开谱图或工程（⌘O）")
             .accessibilityLabel("打开")
+            .disabled(isTeaching && teachingStep != .openPractice)
+            .studioTourTarget(teachingStep == .openPractice ? .openPractice : nil)
+            .popover(isPresented: $choosingPracticeFile) {
+                Button("乙酸乙酯 · 教学 FID") {
+                    choosingPracticeFile = false
+                    openDocument()
+                }
+                .accessibilityIdentifier("tutorial.fixture")
+                .padding(16).studioTheme()
+            }
 
             Button {
                 if let scope = liveScope() { saveDocument(scope) }
@@ -191,6 +234,8 @@ public struct NMRPrimaryControls<Scope, Workspace: View>: View {
             .disabled(!hasDocument)
             .help("保存工程（⌘S）")
             .accessibilityLabel("保存")
+            .disabled(isTeaching && teachingStep != .saveProject)
+            .studioTourTarget(teachingStep == .saveProject ? .saveTool : nil)
 
             Button { showingExports.toggle() } label: {
                 StudioToolbarFace(title: "导出", symbol: "square.and.arrow.up", width: width, menu: true)
@@ -208,6 +253,9 @@ public struct NMRPrimaryControls<Scope, Workspace: View>: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .disabled(isTeaching && !((teachingStep == .exportCSV && item.id == "csv") ||
+                                                  (teachingStep == .exportPDF && item.id == "pdf") ||
+                                                  (teachingStep == .exportPNG && item.id == "png-1200")))
                     }
                 }
                 .padding(14).frame(width: 250)
@@ -216,6 +264,8 @@ public struct NMRPrimaryControls<Scope, Workspace: View>: View {
             .disabled(!hasDocument || existingExports.isEmpty)
             .help("导出谱图数据或图像")
             .accessibilityLabel("导出")
+            .disabled(isTeaching && teachingStep != .exportCSV && teachingStep != .exportPDF && teachingStep != .exportPNG)
+            .studioTourTarget(teachingStep == .exportCSV || teachingStep == .exportPDF || teachingStep == .exportPNG ? .exportTool : nil)
 
             Button {
                 if let scope = liveScope() { professionalText(scope) }
@@ -226,6 +276,8 @@ public struct NMRPrimaryControls<Scope, Workspace: View>: View {
             .keyboardShortcut("t", modifiers: [.command, .shift])
             .help("专业文本报表（⇧⌘T）")
             .accessibilityLabel("专业 TXT")
+            .disabled(isTeaching && teachingStep != .openReport)
+            .studioTourTarget(teachingStep == .openReport ? .reportTool : nil)
         }
         .buttonStyle(StudioToolbarButtonStyle())
         .disabled(isBusy)
@@ -235,7 +287,8 @@ public struct NMRPrimaryControls<Scope, Workspace: View>: View {
         HStack(spacing: 4) {
             ForEach(NMRSimpleTool.allCases) { item in
                 Button {
-                    guard let scope = liveScope() else { return }
+                    guard permits(item),
+                          let scope = liveScope() else { return }
                     tool = item
                     tools.activate(item, in: scope)
                 } label: {
@@ -247,6 +300,8 @@ public struct NMRPrimaryControls<Scope, Workspace: View>: View {
                 .accessibilityLabel(Text(item.title))
                 .accessibilityValue(Text(tool == item ? "已选定" : "未选定"))
                 .accessibilityHint(Text(item.hint))
+                .disabled(!permits(item))
+                .studioTourTarget(toolTarget(item))
             }
         }
         .disabled(!hasDocument || isBusy)
@@ -255,14 +310,29 @@ public struct NMRPrimaryControls<Scope, Workspace: View>: View {
     public var body: some View {
         GeometryReader { proxy in
             let colors = StudioColors(dark: colorScheme == .dark)
-            let width = min(CGFloat(110), max(CGFloat(82), (proxy.size.width - 192) / 8))
+            let width = min(CGFloat(110), max(CGFloat(82), (proxy.size.width - 204) / 8))
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
                     files(width: width)
                     Divider().frame(height: 52).padding(.horizontal, 14)
                     toolBank(width: width)
                     Spacer(minLength: 12)
-                    StudioAppearanceMenu().frame(width: 92)
+                    VStack(spacing: 8) {
+                        StudioAppearanceMenu()
+                            .disabled(isTeaching)
+                        if startTutorial != nil || isTeaching {
+                            Button {
+                                startTutorial?()
+                            } label: {
+                                Label("新手教学", systemImage: "graduationcap")
+                                    .font(.system(size: 14, weight: .medium))
+                            }
+                            .help("从打开教学 FID 到定标、定量、标峰和导出")
+                            .accessibilityIdentifier("tutorial.start")
+                            .disabled(isTeaching || isBusy)
+                        }
+                    }
+                    .frame(width: 104)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
@@ -282,7 +352,7 @@ public struct NMRPrimaryControls<Scope, Workspace: View>: View {
                     Text(line).lineLimit(1).truncationMode(.tail)
                         .help(line).layoutPriority(1)
                     Spacer(minLength: 12)
-                    if hasDocument && !isBusy {
+                    if hasDocument && !isBusy && !isTeaching {
                         Text(tool.hint).lineLimit(1).help(tool.hint)
                     }
                 }

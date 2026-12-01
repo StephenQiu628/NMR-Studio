@@ -5,6 +5,7 @@ import Foundation
 struct StudioIntegralInspector: View {
     @ObservedObject var w: Workbench
     let version: StudioAnnotationVersion
+    @ObservedObject var tutorial: StudioTutorial
     let configure: (Mark) -> Void
     let remove: (Mark) -> Void
     @Environment(\.colorScheme) private var colorScheme
@@ -31,7 +32,7 @@ struct StudioIntegralInspector: View {
                     }
                     .padding(.vertical, 18)
                 } else {
-                    results
+                    results.disabled(tutorial.step != nil)
                     Divider()
                     if let mark = w.selectedAnnotation, !mark.isPeak {
                         let context = StudioIntegralEditContext(
@@ -39,7 +40,7 @@ struct StudioIntegralInspector: View {
                             epoch: w.integralInteractionRevision,
                             bounds: w.bounds(mark), limits: w.spectrum.range,
                             target: w.reference?.markID == mark.id ? w.reference?.target : nil)
-                        StudioIntegralEditor(w: w, context: context, configure: configure, remove: remove)
+                        StudioIntegralEditor(w: w, context: context, tutorial: tutorial, configure: configure, remove: remove)
                             // A new selection, drag, processing state or transaction
                             // discards drafts; row positions are never edit identities.
                             .id(context)
@@ -125,9 +126,9 @@ struct StudioIntegralInspector: View {
 
                 VStack(alignment: .trailing, spacing: 3) {
                     if let relative {
-                        Text(String(format: "%.5g", relative)).fontWeight(.medium)
+                        Text(String(format: "%.2f", relative)).fontWeight(.medium)
                     } else {
-                        Text(area.isFinite ? String(format: "%+.5g", area) : "不可用")
+                        Text(area.isFinite ? String(format: "%+.2f", area) : "不可用")
                         Text("a.u.·ppm").foregroundStyle(colors.secondary)
                     }
                 }
@@ -168,6 +169,7 @@ private struct StudioIntegralEditContext: Hashable {
 private struct StudioIntegralEditor: View {
     @ObservedObject var w: Workbench
     let context: StudioIntegralEditContext
+    @ObservedObject var tutorial: StudioTutorial
     let configure: (Mark) -> Void
     let remove: (Mark) -> Void
     @Environment(\.colorScheme) private var colorScheme
@@ -251,12 +253,42 @@ private struct StudioIntegralEditor: View {
         return .valid(bounds)
     }
 
+    private var applyButton: some View {
+        let proposed = validation.bounds
+        let isDisabled = !canEdit || proposed == context.bounds ||
+            (proposed.map { !tutorial.acceptsBoundary($0.upperBound, id: context.markID) } ?? true)
+        return Button(action: apply) {
+            Text("应用边界").frame(maxWidth: .infinity, minHeight: 30)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(colors.accent)
+        .foregroundStyle(isDisabled ? colors.secondary : (colorScheme == .dark ? colors.background : Color.white))
+        .controlSize(.large)
+        .disabled(isDisabled)
+        .help("应用边界；输入后也可按 Return")
+    }
+
+    private var leftEndpoint: some View {
+        endpoint("左边界", field: .left,
+                 text: editing($leftDraft, original: context.bounds.upperBound))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            endpoint("左边界", field: .left,
-                     text: editing($leftDraft, original: context.bounds.upperBound))
+            if tutorial.step == nil {
+                leftEndpoint
+            } else {
+                VStack(alignment: .leading, spacing: 10) {
+                    leftEndpoint
+                    applyButton
+                }
+                .padding(4)
+                .studioTourTarget(.boundaryEditor)
+                .disabled(tutorial.step != .editBoundary)
+            }
             endpoint("右边界", field: .right,
                      text: editing($rightDraft, original: context.bounds.lowerBound))
+                .disabled(tutorial.step != nil)
 
             if let mark {
                 measurement(mark)
@@ -269,15 +301,7 @@ private struct StudioIntegralEditor: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            Button(action: apply) {
-                Text("应用边界").frame(maxWidth: .infinity, minHeight: 30)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(colors.accent)
-            .foregroundStyle(colorScheme == .dark ? colors.background : Color.white)
-            .controlSize(.large)
-            .disabled(!canEdit || validation.bounds == nil || validation.bounds == context.bounds)
-            .help("应用边界；输入后也可按 Return")
+            if tutorial.step == nil { applyButton }
 
             Divider()
             HStack(spacing: 8) {
@@ -290,6 +314,9 @@ private struct StudioIntegralEditor: View {
             }
             .keyboardShortcut("i", modifiers: [.command, .option])
             .help("设置或取消所选区间的归一参考")
+            .accessibilityIdentifier("tutorial.referenceSettings")
+            .disabled(tutorial.step != nil && tutorial.step != .configureIntegral)
+            .studioTourTarget(tutorial.step == .configureIntegral ? .referenceSettings : nil)
 
             Button(role: .destructive) {
                 guard canEdit, let mark else { return }
@@ -300,6 +327,7 @@ private struct StudioIntegralEditor: View {
             }
             .keyboardShortcut(.delete, modifiers: .command)
             .help("删除前确认")
+            .disabled(tutorial.step != nil)
             }
         }
         .font(.system(size: 17))
@@ -337,8 +365,8 @@ private struct StudioIntegralEditor: View {
             Text(relative == nil ? "有符号原始面积" : "相对积分")
                 .foregroundStyle(colors.secondary)
             VStack(alignment: .leading, spacing: 3) {
-                Text(relative.map { String(format: "%.8g", $0) } ??
-                     (area.isFinite ? String(format: "%+.8g", area) : "面积不可用"))
+                Text(relative.map { String(format: "%.2f", $0) } ??
+                     (area.isFinite ? String(format: "%+.2f", area) : "面积不可用"))
                     .font(.system(size: 26, weight: .semibold, design: .monospaced))
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
@@ -360,7 +388,8 @@ private struct StudioIntegralEditor: View {
     private func apply() {
         guard canEdit, w.accepts(context.version),
               w.selectedAnnotationID == context.markID,
-              let mark, case .valid(let bounds) = validation else { return }
+              let mark, case .valid(let bounds) = validation,
+              tutorial.acceptsBoundary(bounds.upperBound, id: mark.id) else { return }
         guard bounds != context.bounds else {
             leftDraft = nil
             rightDraft = nil
@@ -369,5 +398,8 @@ private struct StudioIntegralEditor: View {
         // One explicit transaction. Preserve the existing normalization target
         // when this mark is the reference; typing never commits anything.
         w.editIntegral(mark, bounds: bounds, target: context.target)
+        if let updated = w.selectedAnnotation, updated.id == mark.id, w.bounds(updated) == bounds {
+            tutorial.didApplyBoundary(updated, bounds: bounds)
+        }
     }
 }

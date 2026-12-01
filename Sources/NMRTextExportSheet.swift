@@ -361,12 +361,19 @@ struct NMRTextExportSheet: View {
     @State private var status = ""
     @State private var showCompanion = false
     @State private var loadingCompanion = false
+    let teaching: Bool
+    let destination: URL?
+    let didExport: (URL, NMRReportDraft) -> Void
     let save: (NMRReportDraft) -> Void
     let additionalSpectrum: ((URL, UUID, NMRReportNucleus) async throws -> NMRSpectrum)?
 
-    init(report: NMRReportDraft, save: @escaping (NMRReportDraft) -> Void,
+    init(report: NMRReportDraft, teaching: Bool = false, destination: URL? = nil,
+         didExport: @escaping (URL, NMRReportDraft) -> Void = { _, _ in }, save: @escaping (NMRReportDraft) -> Void,
          additionalSpectrum: ((URL, UUID, NMRReportNucleus) async throws -> NMRSpectrum)? = nil) {
         _draft = State(initialValue: report)
+        self.teaching = teaching
+        self.destination = destination
+        self.didExport = didExport
         self.save = save
         self.additionalSpectrum = additionalSpectrum
     }
@@ -455,19 +462,32 @@ struct NMRTextExportSheet: View {
     @MainActor private func export(_ result: NMRDraftText) {
         guard let text = result.exportText else { return }
         let snapshot = NMRUTF8Document(text: text)
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [UTType(filenameExtension: "txt") ?? .plainText]
-        panel.allowsOtherFileTypes = false
-        panel.nameFieldStringValue = "NMR Report.txt"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let url: URL
+        if let destination { url = destination }
+        else {
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [UTType(filenameExtension: "txt") ?? .plainText]
+            panel.allowsOtherFileTypes = false
+            panel.nameFieldStringValue = teaching ? "乙酸乙酯.txt" : "NMR Report.txt"
+            guard panel.runModal() == .OK, let chosen = panel.url else { return }
+            url = chosen
+        }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         do {
             try snapshot.writeTXT(to: url)
+            didExport(url, draft)
             status = "已导出当时确认的整份预览 · " + url.lastPathComponent
         } catch {
             status = "未保存 TXT：" + error.localizedDescription
         }
+    }
+
+    private func exportButton(_ result: NMRDraftText) -> some View {
+        Button("确认并导出…") { export(result) }
+            .accessibilityIdentifier("tutorial.writeTXT")
+            .keyboardShortcut(.defaultAction)
+            .disabled(result.exportText == nil)
     }
 
     var body: some View {
@@ -494,11 +514,20 @@ struct NMRTextExportSheet: View {
                         Text("Notes · 不确定的裂分、J、H 可以不列。标点不等于单峰；有符号面积和相对值不是氢数。导出表示确认这份文字，不审批源峰组。")
                             .font(detailFont).foregroundColor(.secondary)
                     }.padding(.trailing, 8)
-                }.frame(minWidth: 370, idealWidth: 465)
-                previewPane(result).frame(minWidth: 270, maxWidth: .infinity)
+                }.frame(minWidth: 370, idealWidth: 465).disabled(teaching)
+                VStack(alignment: .leading, spacing: 12) {
+                    previewPane(result)
+                    if teaching {
+                        if !status.isEmpty { Text(status).font(detailFont) }
+                        exportButton(result)
+                    }
+                }
+                .padding(6)
+                .frame(minWidth: 270, maxWidth: .infinity)
+                .studioTourTarget(teaching ? .textConfirmation : nil)
             }
             Divider()
-            if !status.isEmpty { Text(status).font(detailFont).textSelection(.enabled) }
+            if !teaching && !status.isEmpty { Text(status).font(detailFont).textSelection(.enabled) }
             HStack {
                 Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("保存草稿到工程") {
@@ -512,9 +541,8 @@ struct NMRTextExportSheet: View {
                     board.clearContents()
                     status = board.setString(text, forType: .string) ? "已复制预览正文。" : "复制失败。"
                 }.disabled(result.exportText == nil)
-                Button("确认并导出…") { export(result) }
-                    .keyboardShortcut(.defaultAction).disabled(result.exportText == nil)
-            }
+                if !teaching { exportButton(result) }
+            }.disabled(teaching)
         }
         .font(.system(size: 15))
         .padding().frame(minWidth: 735, idealWidth: 930, minHeight: 475, idealHeight: 635)

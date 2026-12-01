@@ -49,12 +49,14 @@ struct SessionJournal {
 
     private static let undoLimit = 64
     private var steps: [Step] = []
+    private var redoSteps: [Step] = []
     private(set) var history: [OperationRecord] = []
     private(set) var revision: UUID = UUID()
 
     init() {}
 
     var canUndo: Bool { !steps.isEmpty }
+    var canRedo: Bool { !redoSteps.isEmpty }
 
     /// Capture after opening or successfully saving. Compare markers, not just
     /// revisions: undo restores a revision but appends a persistent history entry.
@@ -64,6 +66,7 @@ struct SessionJournal {
 
     mutating func start(history: [OperationRecord]) {
         steps.removeAll()
+        redoSteps.removeAll()
         self.history = history
         revision = UUID()
     }
@@ -78,15 +81,35 @@ struct SessionJournal {
         let text = trimmed.isEmpty ? "修改工作区" : trimmed
         if steps.count >= Self.undoLimit { steps.removeFirst() }
         steps.append(Step(before: before, priorRevision: revision, text: text))
+        redoSteps.removeAll()
         revision = UUID()
         log(text)
     }
 
     mutating func undo() -> SessionSnapshot? {
-        // Backward steps only; do not retain current as a redo step.
+        // Backward steps only; retained for callers/tests without a current snapshot.
         guard let step = steps.popLast() else { return nil }
+        redoSteps.removeAll()
         revision = step.priorRevision
         log("撤销：" + step.text)
+        return step.before
+    }
+
+    mutating func undo(current: SessionSnapshot) -> SessionSnapshot? {
+        guard let step = steps.popLast() else { return nil }
+        if redoSteps.count >= Self.undoLimit { redoSteps.removeFirst() }
+        redoSteps.append(Step(before: current, priorRevision: revision, text: step.text))
+        revision = step.priorRevision
+        log("撤销：" + step.text)
+        return step.before
+    }
+
+    mutating func redo(current: SessionSnapshot) -> SessionSnapshot? {
+        guard let step = redoSteps.popLast() else { return nil }
+        if steps.count >= Self.undoLimit { steps.removeFirst() }
+        steps.append(Step(before: current, priorRevision: revision, text: step.text))
+        revision = step.priorRevision
+        log("重做：" + step.text)
         return step.before
     }
 

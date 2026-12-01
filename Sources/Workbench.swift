@@ -7,6 +7,31 @@ struct Mark: Identifiable, Codable {
     let lo, hi: Double // Stored on the original reference scale.
     var isPeak: Bool { lo == hi }
 }
+
+enum StackDisplayMode: String, CaseIterable, Identifiable {
+    case stacked = "堆叠"
+    case overlay = "重叠"
+    var id: Self { self }
+}
+
+struct OverlaySpectrum: Identifiable {
+    let id: UUID
+    var name: String
+    var format: String
+    var spectrum: Spectrum
+    var colorHex: UInt32
+    var visible: Bool = true
+    var scale: Double = 1.0
+
+    static let palette: [UInt32] = [
+        0xF59E0B, // 琥珀橙
+        0xEC4899, // 玫红
+        0x8B5CF6, // 紫罗兰
+        0x10B981, // 翡翠绿
+        0x3B82F6, // 天蓝
+        0xEF4444  // 珊瑚红
+    ]
+}
 @MainActor final class Workbench: ObservableObject {
     @Published var dataset = Dataset.demo
     @Published var spectrum: Spectrum {
@@ -79,8 +104,9 @@ struct Mark: Identifiable, Codable {
     private var referenceHistoryID: UUID?
     private var rawImport: StudioRawImport?
     private let importer = NMRAutoOpen(host: StudioImport())
+    private var overlayLoaders: [UUID: NMRAutoOpen<StudioImport>] = [:]
     private var job = UUID()
-    private var projectURL: URL?
+    private(set) var projectURL: URL?
     @Published private(set) var reference: IntegrationReference?
     @Published private(set) var journal = SessionJournal()
     @Published private(set) var previewSpectrum: Spectrum? {
@@ -88,6 +114,18 @@ struct Mark: Identifiable, Codable {
     }
     private var previewOffset = 0.0
     @Published var showHistory = false
+    @Published var showAdvancedProcessing = false
+    @Published var showStackPanel = false
+    @Published var showIntegralsOverlay = false
+    @Published var viewGain: Double = 1.0 {
+        didSet {
+            let clamped = min(1000.0, max(0.05, viewGain.isFinite ? viewGain : 1.0))
+            if viewGain != clamped { viewGain = clamped }
+        }
+    }
+    @Published var overlays: [OverlaySpectrum] = []
+    @Published var stackMode: StackDisplayMode = .stacked
+    @Published var stackSpacing: Double = 0.28
     @Published var pngWidth = 2400
     private var phaseCache: (lb: Double, fill: Int, data: Spectrum)?
     private var previewTask: Task<Void, Never>?
@@ -107,11 +145,18 @@ struct Mark: Identifiable, Codable {
     var displayOffset: Double { previewSpectrum == nil ? applied.offset : previewOffset }
 
 
-    init() {
-        let prepared = try! StudioImport.replay(.demo)
+    init(waitingForPracticeFile: Bool = false) {
+        let initial: Dataset
+        if waitingForPracticeFile {
+            initial = Dataset(name: "等待打开练习谱", format: "教学工作区",
+                              input: .spectrum(Spectrum(ppm: [10, -1], real: [0, 0])))
+        } else {
+            initial = .demo
+        }
+        let prepared = try! StudioImport.replay(initial)
         spectrum = prepared.spectrum; window = prepared.spectrum.range
         originalPPM = prepared.originalPPM
-        installDocument(prepared, url: nil, message: "模拟氢谱已载入")
+        installDocument(prepared, url: nil, message: waitingForPracticeFile ? "请选择教学 FID" : "模拟氢谱已载入")
     }
     var raw: Bool { if case .fid = dataset.input { return true }; return false }
     var complex: Bool { if case .spectrum(let s) = dataset.input { return s.imag != nil }; return true }
@@ -139,7 +184,28 @@ struct Mark: Identifiable, Codable {
         return save()
     }
     func requestLoad(_ url: URL?) { if mayReplace() { load(url) } }
-    func load(_ url: URL?) {
+    func openTutorialFID(_ tutorial: StudioTutorial) {
+        guard tutorial.step == .openPractice, !busy else { return }
+        let resources: URL
+        if Bundle.main.bundleURL.pathExtension == "app", let bundled = Bundle.main.resourceURL {
+            resources = bundled
+        } else {
+            // The command-line UI and processing checks run from the source root.
+            resources = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+                .appendingPathComponent("Resources")
+        }
+        load(resources.appendingPathComponent("Tutorial/乙酸乙酯/fid")) { [weak self] success in
+            if success {
+                tutorial.advance(from: .openPractice, to: .chooseReference)
+            } else {
+                let reason = self?.error ?? "没有读取到教学 FID。"
+                tutorial.retry("读取失败。\(reason) 请重新选择教学 FID。")
+                self?.error = nil
+            }
+        }
+    }
+
+    func load(_ url: URL?, completion: ((Bool) -> Void)? = nil) {
         cancelPreview()
         importer.cancel()
         let id = UUID()
@@ -149,10 +215,12 @@ struct Mark: Identifiable, Codable {
                 guard let self, self.job == id else { return }
                 self.installDocument(opened.document, url: url, message: opened.status)
                 self.busy = false
+                completion?(true)
             }, failure: { [weak self] reason in
                 guard let self, self.job == id else { return }
                 self.error = reason
                 self.busy = false
+                completion?(false)
             })
         } else {
             Task {
@@ -161,7 +229,10 @@ struct Mark: Identifiable, Codable {
                     guard job == id else { return }
                     installDocument(doc, url: nil, message: "模拟氢谱已载入")
                 } catch { if job == id { self.error = error.localizedDescription } }
-                if job == id { busy = false }
+                if job == id {
+                    busy = false
+                    completion?(error == nil)
+                }
             }
         }
     }
@@ -174,6 +245,7 @@ struct Mark: Identifiable, Codable {
         settings = doc.settings; applied = doc.settings
         marks = project?.marks ?? []; tool = .zoom
         selectedIntegralID = nil
+        viewGain = 1.0
         documentRevision = UUID()
         calibration = project?.calibration; referenceEdit = project?.referenceEdit; referenceHistoryID = nil
         textReport = project?.textReport
@@ -379,10 +451,10 @@ struct Mark: Identifiable, Codable {
             marks.append(Mark(lo:region.lowerBound-applied.offset,hi:region.upperBound-applied.offset))
         }
     }
-    @discardableResult func save(asNew: Bool = false) -> Bool {
+    @discardableResult func save(asNew: Bool = false, destination: URL? = nil) -> Bool {
         guard !busy else { return false }
         guard !hasDraft else { error = "请先应用或放弃预览参数，再保存工程。"; return false }
-        var dest = asNew ? nil : projectURL
+        var dest = destination ?? (asNew ? nil : projectURL)
         if dest == nil {
             let p = NSSavePanel()
             p.allowedContentTypes = [UTType(filenameExtension:"nmrstudio") ?? .data]
@@ -408,24 +480,31 @@ struct Mark: Identifiable, Codable {
     func quickProcess() { apply(applied, action: "相位＋基线", operation: .phaseAndBaseline) }
     func correctBaseline() { apply(applied, action: "基线校正", operation: .baselineOnly) }
 
-    func export(_ kind: String) {
-        guard !busy else { return }
-        guard !hasDraft else { error = "请先应用或放弃预览参数，再导出。"; return }
+    @discardableResult
+    func export(_ kind: String, destination: URL? = nil) -> URL? {
+        guard !busy else { return nil }
+        guard !hasDraft else { error = "请先应用或放弃预览参数，再导出。"; return nil }
         let version = annotationVersion, visible = window, width = pngWidth
         let usesWindow = kind == "range" || kind == "pdf" || kind == "png"
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [kind == "png" ? .png : kind == "pdf" ? .pdf : .commaSeparatedText]
-        panel.nameFieldStringValue = dataset.name.replacingOccurrences(of:"/",with:"-") + (kind == "analysis" ? "-analysis.csv" : kind == "marks" ? "-measurements.csv" : kind == "range" ? "-range.csv" : "." + kind)
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let url: URL
+        if let destination { url = destination }
+        else {
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [kind == "png" ? .png : kind == "pdf" ? .pdf : .commaSeparatedText]
+            panel.nameFieldStringValue = dataset.name.replacingOccurrences(of:"/",with:"-") + (kind == "analysis" ? "-analysis.csv" : kind == "marks" ? "-measurements.csv" : kind == "range" ? "-range.csv" : "." + kind)
+            guard panel.runModal() == .OK, let chosen = panel.url else { return nil }
+            url = chosen
+        }
         guard accepts(version), !hasDraft, !usesWindow || window == visible,
               kind != "png" || width == pngWidth else {
             error = "导出期间谱图或范围已改变，请重新导出。"
-            return
+            return nil
         }
         do {
-            try writeExport(kind, to:url)
+            try writeExport(kind, to: url)
             status = "已导出 · \(url.lastPathComponent)"
-        } catch { self.error = error.localizedDescription }
+            return url
+        } catch { self.error = error.localizedDescription; return nil }
     }
     private var annotatedPlot: PlotState { annotationPlot(selecting: nil) }
     func writeExport(_ kind:String, to url:URL) throws {
@@ -484,26 +563,155 @@ struct Mark: Identifiable, Codable {
         record(message); marks[i] = next; reference = newRef; status = "积分已更新"
     }
 
+    func adjustViewGain(by factor: Double) {
+        guard factor.isFinite, factor > 0 else { return }
+        let next = min(1000.0, max(0.05, viewGain * factor))
+        if abs(next - 1.0) < 0.03 {
+            viewGain = 1.0
+        } else {
+            viewGain = next
+        }
+    }
+
+    func resetViewGain() {
+        viewGain = 1.0
+    }
+
+    func panWindow(byFraction fraction: Double) {
+        guard !busy, fraction.isFinite, fraction != 0 else { return }
+        let limits = spectrum.range
+        let old = window
+        let width = old.upperBound - old.lowerBound
+        let total = limits.upperBound - limits.lowerBound
+        guard width > 0, width < total - 1e-9 else { return }
+        // Positive fraction pans right (towards lower ppm on descending axis).
+        let delta = -fraction * width
+        let lo = max(limits.lowerBound, min(limits.upperBound - width, old.lowerBound + delta))
+        let hi = min(limits.upperBound, lo + width)
+        guard lo < hi, abs(lo - old.lowerBound) > 1e-12 else { return }
+        window = lo...hi
+    }
+
+    func zoomWindow(by factor: Double, around anchorPPM: Double? = nil) {
+        guard !busy, factor.isFinite, factor > 0 else { return }
+        let limits = spectrum.range
+        let old = window
+        let width = old.upperBound - old.lowerBound
+        let total = limits.upperBound - limits.lowerBound
+        let next = min(total, width * factor)
+        if next >= total * 0.999 {
+            if window != limits { window = limits }
+            return
+        }
+        let anchor: Double
+        if let anchorPPM, old.contains(anchorPPM) {
+            anchor = anchorPPM
+        } else {
+            anchor = (old.lowerBound + old.upperBound) / 2
+        }
+        let ratio = (old.upperBound - anchor) / max(1e-12, width)
+        var hi = anchor + ratio * next
+        var lo = hi - next
+        if lo < limits.lowerBound {
+            lo = limits.lowerBound
+            hi = min(limits.upperBound, lo + next)
+        } else if hi > limits.upperBound {
+            hi = limits.upperBound
+            lo = max(limits.lowerBound, hi - next)
+        }
+        guard lo < hi, spectrum.nearest(lo) != spectrum.nearest(hi) else { return }
+        window = lo...hi
+    }
+
+    func openOverlayPanel() {
+        guard !busy else { return }
+        let p = NSOpenPanel()
+        p.canChooseDirectories = true
+        p.canChooseFiles = true
+        p.allowsMultipleSelection = true
+        p.prompt = "添加到叠谱"
+        p.message = "选择一张或多张对比谱图（Bruker 实验文件夹、fid、1r、双列谱图或 .nmrstudio 工程）。"
+        if p.runModal() == .OK {
+            for url in p.urls {
+                addOverlay(from: url)
+            }
+        }
+    }
+
+    func addOverlay(from url: URL) {
+        guard !busy else { return }
+        let color = OverlaySpectrum.palette[overlays.count % OverlaySpectrum.palette.count]
+        let token = UUID()
+        let loader = NMRAutoOpen(host: StudioImport())
+        overlayLoaders[token] = loader
+        loader.open(NMROpenRequest(url), commit: { [weak self] opened in
+            guard let self else { return }
+            self.overlayLoaders.removeValue(forKey: token)
+            let item = OverlaySpectrum(
+                id: UUID(),
+                name: opened.document.dataset.name,
+                format: opened.document.dataset.format,
+                spectrum: opened.document.spectrum,
+                colorHex: color
+            )
+            self.overlays.append(item)
+            self.status = "已添加叠谱 · \(item.name)"
+        }, failure: { [weak self] reason in
+            self?.overlayLoaders.removeValue(forKey: token)
+            self?.error = "无法添加叠谱：\(reason)"
+        })
+    }
+
+    func removeOverlay(_ id: UUID) {
+        overlays.removeAll { $0.id == id }
+    }
+
+    func toggleOverlay(_ id: UUID) {
+        guard let i = overlays.firstIndex(where: { $0.id == id }) else { return }
+        overlays[i].visible.toggle()
+    }
+
+    func setOverlayScale(_ id: UUID, scale: Double) {
+        guard let i = overlays.firstIndex(where: { $0.id == id }), scale.isFinite, scale > 0 else { return }
+        overlays[i].scale = min(100, max(0.05, scale))
+    }
+
+    func clearOverlays() {
+        overlays.removeAll()
+    }
+
     func undo() {
         guard !busy, !hasDraft, journal.canUndo else { return }
         var nextJournal = journal
-        guard let previous = nextJournal.undo() else { return }
-        let d=dataset, id=UUID(), old=applied; job=id; busy=true; cancelPreview()
-        let existing=spectrum
+        guard let previous = nextJournal.undo(current: snapshot) else { return }
+        restoreSnapshot(previous, nextJournal: nextJournal, statusText: "已撤销上一步")
+    }
+
+    func redo() {
+        guard !busy, !hasDraft, journal.canRedo else { return }
+        var nextJournal = journal
+        guard let target = nextJournal.redo(current: snapshot) else { return }
+        restoreSnapshot(target, nextJournal: nextJournal, statusText: "已重做上一步")
+    }
+
+    private func restoreSnapshot(_ target: SessionSnapshot, nextJournal: SessionJournal, statusText: String) {
+        let d = dataset, id = UUID(), old = applied
+        job = id; busy = true; cancelPreview()
+        let existing = spectrum
         Task {
             do {
                 var oldShape = old
-                var previousShape = previous.settings
-                oldShape.offset = 0; previousShape.offset = 0
+                var targetShape = target.settings
+                oldShape.offset = 0; targetShape.offset = 0
                 let replacement: StudioImportSnapshot?
                 let next: Spectrum
-                if previousShape == oldShape {
+                if targetShape == oldShape {
                     replacement = nil
-                    next = previous.settings.offset == old.offset ? existing :
-                        Spectrum(ppm: originalPPM.map { $0 + previous.settings.offset }, real: existing.real)
+                    next = target.settings.offset == old.offset ? existing :
+                        Spectrum(ppm: originalPPM.map { $0 + target.settings.offset }, real: existing.real)
                 } else {
                     let currentID = spectrumID
-                    let restoredSettings = previous.settings
+                    let restoredSettings = target.settings
                     let doc = try await Task.detached(priority: .userInitiated) {
                         try StudioImport.replay(d, settings: restoredSettings, id: currentID)
                     }.value
@@ -513,25 +721,25 @@ struct Mark: Identifiable, Codable {
                 guard job == id else { return }
                 if let replacement {
                     originalPPM = replacement.originalPPM; peakIndex = replacement.peakIndex
-                    applied = previous.settings
-                    installPeakWorkspace(trace: replacement.peakTrace, file: previous.peakFile)
+                    applied = target.settings
+                    installPeakWorkspace(trace: replacement.peakTrace, file: target.peakFile)
                 } else {
-                    // An editor retained across undo must not commit into the
+                    // An editor retained across undo/redo must not commit into the
                     // restored file, even if both files contain the same IDs.
-                    installPeakWorkspace(trace: peakWorkspace?.trace, file: previous.peakFile)
-                    try? peakWorkspace?.setReferenceDelta(previous.settings.offset)
+                    installPeakWorkspace(trace: peakWorkspace?.trace, file: target.peakFile)
+                    try? peakWorkspace?.setReferenceDelta(target.settings.offset)
                 }
-                let lo = max(next.range.lowerBound, previous.window.lo)
-                let hi = min(next.range.upperBound, previous.window.hi)
+                let lo = max(next.range.lowerBound, target.window.lo)
+                let hi = min(next.range.upperBound, target.window.hi)
                 window = lo < hi ? lo...hi : next.range
-                spectrum=next; settings=previous.settings; applied=previous.settings
-                marks=previous.marks; reference=previous.reference; journal=nextJournal
-                calibration=previous.calibration; analysis=previous.analysis; traceKey=previous.traceKey
-                referenceEdit=previous.referenceEdit; referenceHistoryID=previous.referenceHistoryID
-                textReport=previous.textReport
-                status="已撤销上一步"
-            } catch { if job == id { self.error=error.localizedDescription } }
-            if job == id { busy=false }
+                spectrum = next; settings = target.settings; applied = target.settings
+                marks = target.marks; reference = target.reference; journal = nextJournal
+                calibration = target.calibration; analysis = target.analysis; traceKey = target.traceKey
+                referenceEdit = target.referenceEdit; referenceHistoryID = target.referenceHistoryID
+                textReport = target.textReport
+                status = statusText
+            } catch { if job == id { self.error = error.localizedDescription } }
+            if job == id { busy = false }
         }
     }
 
