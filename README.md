@@ -5,7 +5,7 @@
 **macOS 原生、轻量的一维核磁谱工作台。** 面向 Apple 芯片 Mac，可读取 Bruker 原始 FID 和处理谱，完成化学位移定标、积分、标峰和专业谱图文本导出。谱图在本机处理。
 
 - **为 Mac 操作习惯设计**：SwiftUI / AppKit 原生界面，支持触控板缩放、多窗口、标准快捷键和深浅主题。
-- **轻量独立运行**：0.9.1 的下载包约 **2.7 MB**，应用文件合计约 **9.2 MB**（十进制大小）；聚焦日常一维谱处理，无需另装 Python、Java 或 Electron 运行时。
+- **轻量独立运行**：0.9.1 的 ZIP 下载包约 **2.7 MB**，应用文件合计约 **9.2 MB**（十进制大小）；聚焦日常一维谱处理，无需另装 Python、Java 或 Electron 运行时。
 - **实谱积分对照接近 MestReNova**：在已测的一份 ¹H 样品上，以相同区间和归一方式重积分，两软件导出谱的三个非参考区间相对差异均小于 **0.9%**。详见[验证方法与结果](docs/integration-validation.md)。
 
 本次采用新的 **¹H 图标**：墨绿底板与浅薄荷色细线核种字标，统一用于应用和仓库首页。
@@ -16,11 +16,13 @@
 
 当前最新版本为 **0.9.1（build 15）**，可直接从 GitHub 发行版下载，或运行本地源码构建的 `NMR Studio.app`。
 
-1. 在[发行版](https://github.com/StephenQiu628/NMR-Studio/releases/latest)中下载 `NMR-Studio-0.9.1-macOS-arm64.zip`。
-2. 解压后，将 `NMR Studio.app` 拖入「应用程序」，再打开。
+1. 在[发行版](https://github.com/StephenQiu628/NMR-Studio/releases/latest)中下载 `NMR-Studio-0.9.1-macOS-arm64.dmg`。
+2. 双击 DMG，将 `NMR Studio.app` 拖到其中的「Applications」快捷方式；复制完成后推出磁盘映像，从「应用程序」打开。
 3. 启动时会显示模拟氢谱，可以直接试用缩放、垂直增益、积分、标峰与叠谱功能。
 
-需要 **Apple 芯片 Mac，macOS 13 或更新版本**。下载包使用本地签名，尚未经过 Apple 公证。发行版附有 SHA-256 校验值，可用 `shasum -a 256 NMR-Studio-0.9.1-macOS-arm64.zip` 核对。
+也提供 ZIP 下载：解压后将应用拖入「应用程序」即可。升级时先保存当前工程并退出应用，再替换旧版。
+
+需要 **Apple 芯片 Mac，macOS 13 或更新版本**。包内应用使用本地签名，尚未经过 Apple 公证。发行版附有 SHA-256 校验值，可用 `shasum -a 256 NMR-Studio-0.9.1-macOS-arm64.dmg` 核对。
 
 ## 使用界面
 
@@ -86,6 +88,8 @@ bash test-ui.sh
 ```
 
 构建产物位于仓库根目录的 `NMR Studio.app`。核心测试使用合成谱，覆盖文件读写、频域处理、真实 AppKit 积分拖动事件、工程保存和导出。`test-ui.sh` 在已登录的 macOS 图形会话中渲染深浅主题及四种工具，检查最小窗口、各工具的显示和原工程的数据。新手教学测试从打开教学 FID 开始，覆盖定标、三组信号的积分与赋氢、峰组审阅和文件导出，再读回输出验证结果，并检查退出与重练。截图保存至 `.build/ui-checks/`。
+
+需要 DMG 安装包时，在构建完成后运行 `bash package-dmg.sh`。脚本将现有已签名应用和指向 `/Applications` 的快捷方式打包为压缩只读映像，挂载核对版本、签名和文件一致性后卸载，并在 `.build/release-<版本>/` 生成 DMG 与 SHA-256 校验文件。
 
 | 路径 | 内容 |
 | --- | --- |
