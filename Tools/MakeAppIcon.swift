@@ -65,78 +65,36 @@ private struct Renderer {
         return c
     }
 
-    func drawSpectrum(_ c: CGContext, pixels: Int) {
-        let left: CGFloat = 24, right: CGFloat = 104
-        let g: (base: CGFloat, pen: CGFloat, singlet: CGFloat, d1: CGFloat, d2: CGFloat)
-
-        // Hint the resting line and peak centers in the smallest rasters.
-        // At 16 px the doublet tips sit on columns 9 and 11, not between them.
-        switch pixels {
-        case 16: g = (76, 8.5, 44,   76, 92)
-        case 32: g = (78, 5.2, 50,   74, 90)
-        case 64: g = (80, 4.0, 49,   76, 88)
-        default: g = (79, 3.4, 49.5, 76, 88)
-        }
-
-        let h1: CGFloat = pixels == 16 ? 44 : 47
-        let h2: CGFloat = pixels == 16 ? 18 : 20
-        let w1: CGFloat = pixels <= 32 ? 3.9 : 3.55
-        let w2: CGFloat = pixels == 16 ? 2.2 : 2.45
-
-        func lorentz(_ x: CGFloat, _ center: CGFloat,
-                     _ height: CGFloat, _ halfWidth: CGFloat) -> CGFloat {
-            let u = (x - center) / halfWidth
-            return height / (1 + u * u)
-        }
-
-        func smoothStep(_ value: CGFloat) -> CGFloat {
-            let t = min(1, max(0, value))
-            return t * t * (3 - 2 * t)
-        }
-
-        let trace = CGMutablePath()
-        trace.move(to: pt(left, g.base))
-        let segments = 1280
-        for i in 1...segments {
-            let x = left + (right - left) * CGFloat(i) / CGFloat(segments)
-            let absorption = lorentz(x, g.singlet, h1, w1)
-                           + lorentz(x, g.d1, h2, w2)
-                           + lorentz(x, g.d2, h2, w2)
-            // Settle just the outer tails onto short, exactly level terminals.
-            let window = smoothStep((x - left - 2) / 8)
-                       * smoothStep((right - 2 - x) / 8)
-            trace.addLine(to: pt(x, g.base - window * absorption))
-        }
-
-        // The inlay and the round-ended pen share one lower datum.
-        let inlay = CGMutablePath()
-        inlay.addPath(trace)
-        inlay.addLine(to: pt(right, g.base + g.pen / 2))
-        inlay.addLine(to: pt(left, g.base + g.pen / 2))
-        inlay.closeSubpath()
-        c.setFillColor(color(0x2BB3A3))
-        c.addPath(inlay)
-        c.fillPath()
-
+    func drawIsotope(_ c: CGContext, pixels: Int) {
+        // Approved A direction: a fine, rounded 1H glyph, with 1 at upper left.
+        // Draw paths directly so the mark does not depend on installed fonts.
+        // Optical adjustments at Finder sizes keep the superscript separate.
+        let magnification: CGFloat = pixels == 16 ? 1.55 : (pixels == 32 ? 1.18 : 1)
+        let pen: CGFloat = pixels == 16 ? 5.2 : (pixels == 32 ? 4.0 : 3.2)
+        c.saveGState()
+        c.translateBy(x: 64, y: 62)
+        c.scaleBy(x: magnification, y: magnification)
+        c.translateBy(x: -64, y: -62)
+        c.setStrokeColor(color(0xDCFFF1))
+        c.setLineWidth(pen)
         c.setLineCap(.round)
         c.setLineJoin(.round)
-        c.setLineWidth(g.pen)
-        c.setStrokeColor(color(0xDCFFF1))
-        c.addPath(trace)
-        c.strokePath()
 
-        // Five quiet scale cuts, no frame or grid. Omit them at Dock sizes.
-        if pixels >= 128 {
-            c.setStrokeColor(color(0xDCFFF1, 0.30))
-            c.setLineWidth(1.6)
-            for i in 0...4 {
-                let x = left + (right - left) * CGFloat(i) / 4
-                let length: CGFloat = i.isMultiple(of: 2) ? 3.3 : 1.6
-                c.move(to: pt(x, g.base + 7))
-                c.addLine(to: pt(x, g.base + 7 + length))
-            }
-            c.strokePath()
-        }
+        let glyph = CGMutablePath()
+        // H: uniform stems and a central crossbar.
+        glyph.move(to: pt(58, 48))
+        glyph.addLine(to: pt(58, 77))
+        glyph.move(to: pt(78, 48))
+        glyph.addLine(to: pt(78, 77))
+        glyph.move(to: pt(58, 62.5))
+        glyph.addLine(to: pt(78, 62.5))
+        // The superscript has an angled flag and no serif foot.
+        glyph.move(to: pt(45, 47))
+        glyph.addLine(to: pt(49, 43))
+        glyph.addLine(to: pt(49, 58))
+        c.addPath(glyph)
+        c.strokePath()
+        c.restoreGState()
     }
 
     func render(_ pixels: Int) throws -> CGImage {
@@ -169,7 +127,7 @@ private struct Renderer {
         c.concatenate(designToBitmap)
 
         // A shallow lower lip and one tonal change across the enamel face.
-        // The spectral mark itself uses only solid inks.
+        // The isotope mark uses the original spectrum's solid mint ink.
         let faceBox = CGRect(x: bounds.minX + 0.45, y: bounds.minY + 0.45,
                              width: bounds.width - 0.9, height: bounds.height - 2.1)
         let face = platePath(faceBox)
@@ -193,7 +151,7 @@ private struct Renderer {
         }
         c.restoreGState()
 
-        drawSpectrum(c, pixels: pixels)
+        drawIsotope(c, pixels: pixels)
         return try resolve(c, pixels: pixels, samples: samples)
     }
 

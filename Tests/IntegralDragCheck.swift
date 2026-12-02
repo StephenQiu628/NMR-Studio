@@ -108,7 +108,7 @@ enum IntegralDragCheck {
             let area = w.spectrum.area(band(id, in: trial))
             let relative = SessionJournal.relativeArea(area, referenceArea: w.spectrum.area(changed), target: 3)!
             let index = trial.bandIDs.firstIndex(of: id)!
-            try Check.require(trial.bandLabels[index] == String(format: "%.3g", relative),
+            try Check.require(trial.bandLabels[index] == String(format: "%.2f", relative),
                               "all signed relative labels use the trial anchor, without display gain")
         }
         try Check.require(trial.gain == 4 && trial.spectrum.real == view.state!.spectrum.real,
