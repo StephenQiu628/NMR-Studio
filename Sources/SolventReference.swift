@@ -34,7 +34,10 @@ public struct ReferenceSolvent: Identifiable {
         lines.filter { $0.nucleus == nucleus }
     }
 
-    fileprivate var names: [String] { [id, name] + aliases }
+    var names: [String] { [id, name] + name.components(separatedBy: " · ") + aliases }
+
+    /// Compact name for an NMR report header; the picker shows the full name.
+    var reportName: String { name.components(separatedBy: " · ").last ?? name }
 }
 
 public enum SolventReferences {
@@ -87,10 +90,10 @@ public enum SolventReferences {
         solvent("cd3cn", "氘代乙腈 · CD₃CN", ["CD3CN", "MeCN-d3", "acetonitrile-d3", "acetonitrile"], [
             h("methyl", "甲基 · 残余 H", 1.94), c("methyl", "甲基碳", 1.32), c("nitrile", "腈基碳", 118.26)
         ]),
-        solvent("d2o", "重水 · D₂O", ["D2O", "heavy water"], [
+        solvent("d2o", "重水 · D₂O", ["D2O", "heavy water", "deuterium oxide"], [
             h("hdo", "HDO · 交换信号", 4.79, "HDO 的位置随温度、pH 等变化。4.79 是表值，不是水相通用定标点；若使用独立标准，请手工指定。")
         ]),
-        solvent("cd2cl2", "氘代二氯甲烷 · CD₂Cl₂", ["CD2Cl2", "dichloromethane-d2", "dichloromethane", "DCM-d2"], [
+        solvent("cd2cl2", "氘代二氯甲烷 · CD₂Cl₂", ["CD2Cl2", "dichloromethane-d2", "dichloromethane", "DCM-d2", "methylene chloride-d2", "methylene chloride"], [
             h("ch", "亚甲基 · 残余 H", 5.32), c("c", "亚甲基碳", 53.84)
         ]),
         solvent("thf-d8", "四氢呋喃 · THF-d₈", ["THF", "THF-d8", "tetrahydrofuran-d8"], [
@@ -100,13 +103,16 @@ public enum SolventReferences {
         solvent("toluene-d8", "甲苯-d₈", ["toluene-d8", "toluene"], [
             h("methyl", "甲基 · 残余 H", 2.08, "此条仅用于甲基信号，不适用于芳香区。"), c("methyl", "甲基碳", 20.43)
         ]),
-        solvent("tfe-d3", "三氟乙醇 · TFE-d₃", ["TFE", "TFE-d3", "2,2,2-trifluoroethanol-d3", "trifluoroethanol"], [
+        solvent("tfe-d3", "三氟乙醇 · TFE-d₃", ["TFE", "TFE-d3", "2,2,2-trifluoroethanol-d3", "trifluoroethanol-d3", "trifluoroethanol", "CF3CD2OD", "氘代三氟乙醇"], [
             h("oh", "羟基 · 可交换 H", 5.02, "可交换质子对样品条件敏感；与亚甲基位点分开选择。"), h("ch2", "亚甲基 · 残余 H", 3.88),
             c("ch2", "亚甲基碳", 61.50), c("cf3", "CF₃ 碳", 126.28)
         ])
-    ]
+    ].map { solvent in
+        ReferenceSolvent(id: solvent.id, name: solvent.name, aliases: solvent.aliases,
+                         lines: solvent.lines + ExtendedSolventReferences.extraLines(for: solvent.id))
+    } + ExtendedSolventReferences.all
 
-    private static func key(_ s: String) -> String {
+    static func key(_ s: String) -> String {
         // NFKC also makes subscript digits searchable with an ASCII keyboard.
         s.precomposedStringWithCompatibilityMapping.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).joined()
     }

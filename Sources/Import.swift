@@ -107,7 +107,7 @@ enum Reader {
             var re = [Double](), im = [Double]()
             for j in stride(from: 0, to: td, by: 2) { re.append(values[j]); im.append(values[j+1]) }
             let fid = try FID(r: re, i: im, width: width, mhz: ref, centerPPM: number("O1") / ref, delay: delay)
-            return Dataset(name: folder.lastPathComponent, format: "Bruker FID · \(p["NUC1"]?.trimmingCharacters(in: CharacterSet(charactersIn: "<>")) ?? "1D") · \(Int(min(obs, 1e6).rounded())) MHz", input: .fid(fid), nucleus: NMRNucleus.identify(nuc1: p["NUC1"]), solvent: p["SOLVENT"], observeMHz: obs)
+            return Dataset(name: folder.lastPathComponent, format: "Bruker FID · \(p["NUC1"]?.trimmingCharacters(in: CharacterSet(charactersIn: "<>")) ?? "1D") · \(Int(min(obs, 1e6).rounded())) MHz", input: .fid(fid), nucleus: NMRNucleus.identify(nuc1: p["NUC1"]), solvent: p["SOLVENT"], observeMHz: obs, pulseProgram: p["PULPROG"])
         }
         let n = try integer("SI"), sf = try number("SF"), sw = try number("SW_p"), offset = try number("OFFSET")
         guard n >= 2, n <= limit, sf > 0, sw > 0 else { throw NMRError("Invalid processed spectrum dimensions.") }
@@ -123,7 +123,7 @@ enum Reader {
         let acquisition = try? parameters(exp.appendingPathComponent("acqus"))
         let observed = acquisition?["SFO1"].flatMap(Double.init) ?? sf
         let nucleus = NMRNucleus.identify(nuc1: acquisition?["NUC1"], processedObserved: p["AXNUC"])
-        return Dataset(name: exp.lastPathComponent + " · proc " + folder.lastPathComponent, format: "Bruker processed · 1r" + (imag == nil ? "" : " + 1i"), input: .spectrum(Spectrum(ppm: ppm, real: real, imag: imag)), nucleus: nucleus, solvent: acquisition?["SOLVENT"], observeMHz: observed)
+        return Dataset(name: exp.lastPathComponent + " · proc " + folder.lastPathComponent, format: "Bruker processed · 1r" + (imag == nil ? "" : " + 1i"), input: .spectrum(Spectrum(ppm: ppm, real: real, imag: imag)), nucleus: nucleus, solvent: acquisition?["SOLVENT"], observeMHz: observed, pulseProgram: acquisition?["PULPROG"])
     }
 
     static func filterDelay(_ p: [String:String]) throws -> Double {

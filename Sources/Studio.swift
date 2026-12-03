@@ -27,6 +27,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
 
     @MainActor
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard NMR2DWindowController.mayTerminate() else { return .terminateCancel }
         guard sender.windows.contains(where: { $0.isVisible && $0.canBecomeMain }) else { return .terminateNow }
         for workbench in workbenches.allObjects {
             if !workbench.mayReplace() { return .terminateCancel }
@@ -59,8 +60,10 @@ private struct StudioWindowRoot: View {
 @MainActor
 private struct StudioCommands: Commands {
     @FocusedValue(\.studioContext) private var context
+    @ObservedObject private var twoDCommands=NMR2DCommandState.shared
 
-    private var activeWorkbench: Workbench? { context?.workbench }
+    private var active2D: NMR2DStore? { NMR2DWindowController.activeStore }
+    private var activeWorkbench: Workbench? { active2D == nil ? context?.workbench : nil }
     private var isTeaching: Bool { context?.session.practice != nil }
 
     private var activeTextUndoManager: UndoManager? {
@@ -73,6 +76,7 @@ private struct StudioCommands: Commands {
             textUndo.undo()
             return
         }
+        if let store = active2D { store.undo(); return }
         guard let w = activeWorkbench, !isTeaching, !w.busy, !w.hasDraft, w.journal.canUndo else { return }
         w.undo()
     }
@@ -82,6 +86,7 @@ private struct StudioCommands: Commands {
             textUndo.redo()
             return
         }
+        if let store = active2D { store.redo(); return }
         guard let w = activeWorkbench, !isTeaching, !w.busy, !w.hasDraft, w.journal.canRedo else { return }
         w.redo()
     }
@@ -90,19 +95,21 @@ private struct StudioCommands: Commands {
         CommandGroup(replacing: .undoRedo) {
             Button("撤销") { performUndo() }
                 .keyboardShortcut("z", modifiers: .command)
-                .disabled((activeTextUndoManager?.canUndo != true) && (activeWorkbench == nil || isTeaching || activeWorkbench!.busy || activeWorkbench!.hasDraft || !activeWorkbench!.journal.canUndo))
+                .disabled((activeTextUndoManager?.canUndo != true) && (active2D?.canUndo != true) && (activeWorkbench == nil || isTeaching || activeWorkbench!.busy || activeWorkbench!.hasDraft || !activeWorkbench!.journal.canUndo))
             Button("重做") { performRedo() }
                 .keyboardShortcut("z", modifiers: [.command, .shift])
-                .disabled((activeTextUndoManager?.canRedo != true) && (activeWorkbench == nil || isTeaching || activeWorkbench!.busy || activeWorkbench!.hasDraft || !activeWorkbench!.journal.canRedo))
+                .disabled((activeTextUndoManager?.canRedo != true) && (active2D?.canRedo != true) && (activeWorkbench == nil || isTeaching || activeWorkbench!.busy || activeWorkbench!.hasDraft || !activeWorkbench!.journal.canRedo))
             Divider()
             Button("操作记录…") { activeWorkbench?.showHistory = true }
                 .disabled(activeWorkbench == nil || isTeaching)
         }
         CommandGroup(after: .newItem) {
             Divider()
-            Button("打开谱图…") { activeWorkbench?.openPanel() }
+            Button("打开谱图…") {
+                if active2D != nil { NMR2DWindowController.openPanel() } else { activeWorkbench?.openPanel() }
+            }
                 .keyboardShortcut("o", modifiers: .command)
-                .disabled(activeWorkbench == nil || isTeaching || activeWorkbench!.busy)
+                .disabled(active2D == nil && (activeWorkbench == nil || isTeaching || activeWorkbench!.busy))
             Button("添加对比谱图（叠谱）…") { activeWorkbench?.openOverlayPanel() }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
                 .disabled(activeWorkbench == nil || isTeaching || activeWorkbench!.busy)
@@ -110,12 +117,26 @@ private struct StudioCommands: Commands {
                 .disabled(activeWorkbench == nil || isTeaching || activeWorkbench!.busy)
         }
         CommandGroup(replacing: .saveItem) {
-            Button("保存工程") { _ = activeWorkbench?.save() }
+            Button("保存工程") {
+                if active2D != nil { _ = NMR2DWindowController.saveActive() } else { _ = activeWorkbench?.save() }
+            }
                 .keyboardShortcut("s", modifiers: .command)
-                .disabled(activeWorkbench == nil || isTeaching || activeWorkbench!.busy || activeWorkbench!.hasDraft)
-            Button("工程另存为…") { _ = activeWorkbench?.save(asNew: true) }
+                .disabled(active2D == nil && (activeWorkbench == nil || isTeaching || activeWorkbench!.busy || activeWorkbench!.hasDraft))
+            Button("工程另存为…") {
+                if active2D != nil { _ = NMR2DWindowController.saveActive(asNew: true) } else { _ = activeWorkbench?.save(asNew: true) }
+            }
                 .keyboardShortcut("s", modifiers: [.shift, .command])
-                .disabled(activeWorkbench == nil || isTeaching || activeWorkbench!.busy || activeWorkbench!.hasDraft)
+                .disabled(active2D == nil && (activeWorkbench == nil || isTeaching || activeWorkbench!.busy || activeWorkbench!.hasDraft))
+        }
+        CommandMenu("分析") {
+            Button("打开二维谱…") { NMR2DWindowController.openPanel() }
+            Divider()
+            Button("结构式关联归属…") {
+                if let store = active2D { store.showStructure = true } else { activeWorkbench?.showStructureAssignments = true }
+            }
+            .disabled(active2D == nil && (activeWorkbench == nil || isTeaching || activeWorkbench!.busy || activeWorkbench!.hasDraft))
+            Button("DEPT / APT 碳型辅助…") { activeWorkbench?.showCarbonEditing = true }
+                .disabled(activeWorkbench == nil || isTeaching || activeWorkbench!.busy || activeWorkbench!.hasDraft || (activeWorkbench!.dataset.nucleus != .carbon13 && !activeWorkbench!.dataset.preservesEditedSigns))
         }
         CommandMenu("视图") {
             Button("放大垂直强度") { activeWorkbench?.adjustViewGain(by: 1.25) }

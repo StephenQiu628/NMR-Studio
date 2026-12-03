@@ -33,6 +33,8 @@ struct SessionSnapshot {
     let textReport: NMRReportDraft?
     let traceKey: String
     let window: NMRBand
+    var structureAssignments: StructureAssignmentDocument? = nil
+    var carbonEditing: CarbonEditingSettings? = nil
 }
 
 struct SessionJournal {

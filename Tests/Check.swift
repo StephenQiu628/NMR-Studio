@@ -62,6 +62,26 @@ import PDFKit
         }
     }
     @MainActor static func main() throws {
+        if CommandLine.arguments.contains("--two-d-ui") {
+            let base = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".build/ui-checks/two-d")
+            for theme in ["light", "dark"] {
+                for kind: NMRExperimentKind in [.cosy, .hsqc, .noesy] {
+                    try NMR2DWorkspaceCheck.runUI(spectrum: .demo(kind), output: base.appendingPathComponent(kind.rawValue), theme: theme)
+                }
+                if let path = ProcessInfo.processInfo.environment["NMRSTUDIO_2D_FIXTURE"] {
+                    try NMR2DWorkspaceCheck.runUI(spectrum: Bruker2DReader.read(URL(fileURLWithPath: path)),
+                                                output: base.appendingPathComponent("measured"), theme: theme)
+                }
+            }
+            return
+        }
+        try NMR2DCheck.run()
+        try NMR2DWorkspaceCheck.run()
+        try StructureAssignmentCheck.run()
+        try CarbonEditingCheck.run()
+        try BrukerExperimentBrowserCheck.run()
+        try AssignmentIntegrationCheck.run()
+        try SolventCatalogCheck.run()
         try IntegralDragCheck.run()
         try textReportChecks()
         try floorDiagnostics()

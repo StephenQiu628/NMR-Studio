@@ -114,24 +114,55 @@ private func assignment(_ spectrum: Binding<NMRSpectrum>, _ i: Int) -> Binding<I
 private struct NMRSolventField: View {
     @Binding var solvent: String?
     @FocusState private var typing: Bool
+    @State private var choosing = false
+    @State private var search = ""
+
+    private var choices: [(id: String, name: String)] {
+        StudioReferences.reportChoices.filter { StudioReferences.matches(solventID: $0.id, query: search) }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text("样品溶剂")
-                Menu("选择溶剂…") {
-                    ForEach(StudioReferences.reportSolvents, id: \.self) { name in
-                        Button {
-                            solvent = name
-                        } label: {
-                            if solvent == name { Label(name, systemImage: "checkmark") }
-                            else { Text(verbatim: name) }
+                Button("选择溶剂…") { search = ""; choosing = true }
+                    .popover(isPresented: $choosing) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            TextField("搜索中文、英文、缩写或化学式", text: $search)
+                                .textFieldStyle(.roundedBorder)
+                                .accessibilityIdentifier("report.solvent.search")
+                            Divider()
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    ForEach(choices, id: \.id) { choice in
+                                        Button {
+                                            solvent = choice.name
+                                            choosing = false
+                                        } label: {
+                                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                                Image(systemName: "checkmark").opacity(solvent == choice.name ? 1 : 0)
+                                                Text(StudioReferences.choiceName(solventID: choice.id))
+                                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                            }
+                                            .padding(.horizontal, 6).padding(.vertical, 7)
+                                            .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityIdentifier("report.solvent." + choice.id)
+                                    }
+                                    if choices.isEmpty {
+                                        Text("未找到匹配的溶剂，请更换搜索词。")
+                                            .foregroundStyle(.secondary).padding(6)
+                                    }
+                                }
+                            }
+                            Divider()
+                            Button("自定义 / 输入混合溶剂…") { choosing = false; typing = true }
+                            Button("清除") { choosing = false; solvent = nil }
                         }
+                        .padding(12).frame(width: 390, height: 420)
+                        .studioTheme()
                     }
-                    Divider()
-                    Button("自定义 / 输入混合溶剂…") { typing = true }
-                    Button("清除") { solvent = nil }
-                }
             }
             TextField("实际溶剂（也可直接输入）", text: Binding(
                 get: { solvent ?? "" }, set: { solvent = $0.isEmpty ? nil : $0 }

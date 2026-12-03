@@ -116,6 +116,10 @@ struct OverlaySpectrum: Identifiable {
     @Published var showHistory = false
     @Published var showAdvancedProcessing = false
     @Published var showStackPanel = false
+    @Published var showStructureAssignments = false
+    @Published var showCarbonEditing = false
+    @Published private(set) var structureAssignments = StructureAssignmentDocument()
+    @Published private(set) var carbonEditing = CarbonEditingSettings()
     @Published var showIntegralsOverlay = false
     @Published var viewGain: Double = 1.0 {
         didSet {
@@ -138,11 +142,95 @@ struct OverlaySpectrum: Identifiable {
                         calibration: calibration, analysis: analysis, peakFile: peakFileForStorage,
                         referenceEdit: referenceEdit, referenceHistoryID: referenceHistoryID, textReport: textReport,
                         traceKey: traceKey,
-                        window: NMRBand(window.lowerBound, window.upperBound))
+                        window: NMRBand(window.lowerBound, window.upperBound),
+                        structureAssignments: structureAssignments, carbonEditing: carbonEditing)
     }
     var hasDraft: Bool { settings != applied }
     private func record(_ text: String) { journal.record(before:snapshot, description:text) }
     var displayOffset: Double { previewSpectrum == nil ? applied.offset : previewOffset }
+
+    // Assignments preserve the values the user saw when making the association.
+    // Re-referencing or deleting a source peak must not silently rewrite evidence.
+    var currentStructureAssignments: StructureAssignmentDocument { structureAssignments }
+
+    var availableStructurePeaks: [StructurePeakReference] {
+        let acquisition = spectrumID.uuidString
+        let experiment = dataset.experimentKind.title
+        var result = marks.filter(\.isPeak).compactMap { mark -> StructurePeakReference? in
+            let ppm = mark.lo + applied.offset
+            guard ppm.isFinite else { return nil }
+            return StructurePeakReference(id: acquisition + ":mark:" + mark.id.uuidString,
+                                          label: "单峰", xPPM: ppm, yPPM: nil, experiment: experiment)
+        }
+        if let workspace = peakWorkspace, workspace.file.spectrumID == acquisition {
+            for group in workspace.file.groups where workspace.why(group) == nil {
+                let shift = group.approval?.rawShift ?? group.analysis.suggestedShift
+                guard shift.valid else { continue }
+                let ppm: Double
+                let label: String
+                switch shift {
+                case .point(let value):
+                    ppm = value + applied.offset
+                    label = "峰组 · " + (group.approval?.multiplicity ?? group.analysis.suggestedMultiplicity).rawValue
+                case .range(let range):
+                    ppm = range.low / 2 + range.high / 2 + applied.offset
+                    label = String(format: "峰组 · %.5f–%.5f ppm（范围中心）", locale: Locale(identifier: "en_US_POSIX"),
+                                   range.low + applied.offset, range.high + applied.offset)
+                }
+                guard ppm.isFinite else { continue }
+                result.append(StructurePeakReference(id: acquisition + ":group:" + group.id.uuidString,
+                                                      label: label, xPPM: ppm, yPPM: nil, experiment: experiment))
+            }
+        }
+        return result.sorted { $0.xPPM == $1.xPPM ? $0.id < $1.id : $0.xPPM > $1.xPPM }
+    }
+
+    // DEPT/APT sign interpretation needs actual maxima. A multiplet's reported
+    // range midpoint may contain no signal and must never be used as a peak.
+    var availableCarbonPeaks: [StructurePeakReference] {
+        let acquisition = spectrumID.uuidString
+        let experiment = dataset.experimentKind.title
+        var result = marks.filter(\.isPeak).compactMap { mark -> StructurePeakReference? in
+            let ppm = mark.lo + applied.offset
+            guard ppm.isFinite else { return nil }
+            return StructurePeakReference(id: acquisition + ":mark:" + mark.id.uuidString,
+                                          label: "单峰", xPPM: ppm, yPPM: nil, experiment: experiment)
+        }
+        if let workspace = peakWorkspace, workspace.file.spectrumID == acquisition {
+            for group in workspace.file.groups where workspace.why(group) == nil {
+                for (index, component) in group.analysis.components.enumerated() {
+                    let ppm = component.ppm + applied.offset
+                    guard ppm.isFinite else { continue }
+                    result.append(StructurePeakReference(id: acquisition + ":group:" + group.id.uuidString + ":line:" + String(index),
+                                                          label: "峰组分峰 \(index + 1)", xPPM: ppm, yPPM: nil,
+                                                          experiment: experiment))
+                }
+            }
+        }
+        return result.sorted { $0.xPPM == $1.xPPM ? $0.id < $1.id : $0.xPPM > $1.xPPM }
+    }
+
+    func setStructureAssignments(_ value: StructureAssignmentDocument) {
+        guard !busy, !hasDraft, value != structureAssignments else { return }
+        do { try value.validate() }
+        catch { self.error = error.localizedDescription; return }
+        record("更新结构式手工归属")
+        structureAssignments = value
+        status = "结构式手工归属已更新"
+    }
+
+    func setCarbonEditing(_ value: CarbonEditingSettings) {
+        guard !busy, !hasDraft, value != carbonEditing else { return }
+        do { try value.validate() }
+        catch { self.error = error.localizedDescription; return }
+        record("更新 DEPT / APT 判读设置")
+        var next = value
+        if next.mode != carbonEditing.mode || next.invertConvention != carbonEditing.invertConvention {
+            next.phaseConfirmed = false
+        }
+        carbonEditing = next
+        status = "DEPT / APT 判读设置已更新"
+    }
 
 
     init(waitingForPracticeFile: Bool = false) {
@@ -165,7 +253,7 @@ struct OverlaySpectrum: Identifiable {
     func openPanel() {
         let p = NSOpenPanel()
         p.canChooseDirectories = true; p.canChooseFiles = true
-        p.prompt = "打开"; p.message = "选择 Bruker 实验文件夹、fid、1r、双列谱图或 NMR Studio 工程。"
+        p.prompt = "打开"; p.message = "选择 Bruker 样品/实验文件夹、fid、1r、2rr、双列谱图或 NMR Studio 工程。"
         if p.runModal() == .OK, let u = p.url { requestLoad(u) }
     }
     func mayReplace() -> Bool {
@@ -183,7 +271,24 @@ struct OverlaySpectrum: Identifiable {
         if alert.buttons[choice] === cancel { return false }
         return save()
     }
-    func requestLoad(_ url: URL?) { if mayReplace() { load(url) } }
+    func requestLoad(_ url: URL?) {
+        var selected = url
+        if let url {
+            do {
+                let candidates = try BrukerExperimentBrowser.experiments(in: url)
+                if !candidates.isEmpty {
+                    guard let choice = BrukerExperimentBrowser.choose(candidates) else { return }
+                    selected = choice
+                }
+            } catch { self.error = error.localizedDescription; return }
+        }
+        if let selected, selected.pathExtension.lowercased() == "nmrstudio2d" || Bruker2DReader.canOpen(selected) {
+            do { try NMR2DWindowController.open(selected) }
+            catch { self.error = error.localizedDescription }
+            return
+        }
+        if mayReplace() { load(selected) }
+    }
     func openTutorialFID(_ tutorial: StudioTutorial) {
         guard tutorial.step == .openPractice, !busy else { return }
         let resources: URL
@@ -249,6 +354,8 @@ struct OverlaySpectrum: Identifiable {
         documentRevision = UUID()
         calibration = project?.calibration; referenceEdit = project?.referenceEdit; referenceHistoryID = nil
         textReport = project?.textReport
+        structureAssignments = project?.structureAssignments ?? StructureAssignmentDocument()
+        carbonEditing = project?.carbonEditing ?? CarbonEditingSettings.inferred(from: dataset.pulseProgram)
         if let stored = project?.analysis { analysis = stored }
         else {
             var initial = NMRAnalysisRecord()
@@ -328,6 +435,9 @@ struct OverlaySpectrum: Identifiable {
                 if result.shouldJournal && applied != result.settings {
                     let diff = SessionJournal.changeDescription(from: applied, to: result.settings)
                     record(action + " · " + diff + " · " + result.message)
+                    if applied.p0 != result.settings.p0 || applied.p1 != result.settings.p1 || spectrum.real != result.displaySpectrum.real {
+                        carbonEditing.phaseConfirmed = false
+                    }
                     if applied.offset != result.settings.offset { calibration = nil }
                     let oldFile = peakFileForStorage
                     originalPPM = result.originalPPM
@@ -472,7 +582,8 @@ struct OverlaySpectrum: Identifiable {
     func saveProject(to url: URL) throws {
         let p = try StudioProject(dataset:dataset,settings:applied,marks:marks,window:window,history:journal.history,reference:reference,
                                   calibration:calibration, analysis:analysis, traceKey:traceKey, spectrumID:spectrumID,
-                                  rawImport:rawImport, peaks:peakFileForStorage, referenceEdit:referenceEdit, textReport:textReport)
+                                  rawImport:rawImport, peaks:peakFileForStorage, referenceEdit:referenceEdit, textReport:textReport,
+                                  structureAssignments: currentStructureAssignments, carbonEditing: carbonEditing)
         try p.save(to:url)
         projectURL = url; savedMarker = journal.saveMarker
     }
@@ -737,6 +848,8 @@ struct OverlaySpectrum: Identifiable {
                 calibration = target.calibration; analysis = target.analysis; traceKey = target.traceKey
                 referenceEdit = target.referenceEdit; referenceHistoryID = target.referenceHistoryID
                 textReport = target.textReport
+                structureAssignments = target.structureAssignments ?? StructureAssignmentDocument()
+                carbonEditing = target.carbonEditing ?? CarbonEditingSettings.inferred(from: dataset.pulseProgram)
                 status = statusText
             } catch { if job == id { self.error = error.localizedDescription } }
             if job == id { busy = false }

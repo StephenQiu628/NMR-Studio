@@ -279,11 +279,24 @@ struct NMRReferencePicker<Plot: View>: View {
     @State private var pick: NRPick?
     @State private var message = ""
     @State private var activeChoice: String?
+    @State private var solventSearch = ""
 
     private var available: [NRTarget] { targets.filter { !$0.custom && $0.nucleusKey == scope.nucleusKey && scope.nucleusKey != "unknown" && $0.ppm.isFinite } }
     private var groups: [NRGroup] {
         var seen = Set<String>()
-        return available.compactMap { t in seen.insert(t.groupKey).inserted ? NRGroup(id: t.groupKey, name: t.groupName) : nil }
+        return available.compactMap { t in
+            guard seen.insert(t.groupKey).inserted else { return nil }
+            let name = t.solventID.map { StudioReferences.choiceName(solventID: $0) } ?? t.groupName
+            return NRGroup(id: t.groupKey, name: name)
+        }
+    }
+    private var matchingGroups: [NRGroup] {
+        groups.filter { g in
+            if g.id.hasPrefix("s:") {
+                return StudioReferences.matches(solventID: String(g.id.dropFirst(2)), query: solventSearch)
+            }
+            return solventSearch.isEmpty || g.name.localizedCaseInsensitiveContains(solventSearch)
+        }
     }
     private var target: NRTarget? {
         if let f = frozen { return f.target }
@@ -401,7 +414,10 @@ struct NMRReferencePicker<Plot: View>: View {
                                           @ViewBuilder choices: @escaping () -> Choices) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             Text(title).font(.system(size: 17, weight: .medium))
-            Button { activeChoice = title } label: {
+            Button {
+                if title == "参考溶剂" { solventSearch = "" }
+                activeChoice = title
+            } label: {
                 HStack(spacing: 8) {
                     Text(value).frame(maxWidth: .infinity, alignment: .leading)
                     Image(systemName: "chevron.down").font(.system(size: 11, weight: .semibold))
@@ -414,10 +430,20 @@ struct NMRReferencePicker<Plot: View>: View {
             }
             .buttonStyle(.plain)
             .popover(isPresented: Binding(get: { activeChoice == title }, set: { if !$0 { activeChoice = nil } }), arrowEdge: .leading) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 4) { choices() }.padding(10)
+                VStack(alignment: .leading, spacing: 0) {
+                    if title == "参考溶剂" {
+                        TextField("搜索中文、英文、缩写或化学式", text: $solventSearch)
+                            .textFieldStyle(.roundedBorder)
+                            .padding(10)
+                            .accessibilityIdentifier("reference.solvent.search")
+                        Divider()
+                    }
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 4) { choices() }.padding(10)
+                    }
                 }
-                .frame(width: 330, height: min(360, CGFloat(title == "参考溶剂" ? groups.count + 2 : (title == "取点方式" ? NRMethod.allCases.count : available.filter { $0.groupKey == group }.count + 1)) * 40 + 20))
+                .frame(width: title == "参考溶剂" ? 390 : 330,
+                       height: title == "参考溶剂" ? 400 : min(360, CGFloat(title == "取点方式" ? NRMethod.allCases.count : available.filter { $0.groupKey == group }.count + 1) * 40 + 20))
                 .studioTheme()
             }
             .background(colors.raised, in: RoundedRectangle(cornerRadius: 6))
@@ -453,7 +479,7 @@ struct NMRReferencePicker<Plot: View>: View {
             choiceMenu("参考溶剂", value: group == "custom" ? "自定义参考" : (groups.first { $0.id == group }?.name ?? "请选择参考溶剂")) {
                 choiceItem("请选择…", selected: group.isEmpty) { group = "" }
                     .disabled(tutorial.step != nil)
-                ForEach(groups) { g in
+                ForEach(matchingGroups) { g in
                     choiceItem(g.name, selected: group == g.id) {
                         if tutorial.step == .selectSolvent && g.id != "s:cdcl3" {
                             tutorial.retry("练习谱的溶剂是氘代氯仿。请重新展开「参考溶剂」，选择 CDCl₃。")
@@ -462,6 +488,10 @@ struct NMRReferencePicker<Plot: View>: View {
                         }
                     }
                     .accessibilityIdentifier("reference.solvent." + g.id)
+                }
+                if matchingGroups.isEmpty {
+                    Text("未找到匹配的溶剂，请更换搜索词。")
+                        .font(.callout).foregroundStyle(.secondary).padding(8)
                 }
                 Divider()
                 choiceItem("自定义…", selected: group == "custom") { group = "custom" }

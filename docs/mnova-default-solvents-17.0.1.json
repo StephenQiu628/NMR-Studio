@@ -1,0 +1,111 @@
+{
+  "version": "Mnova 17.0.1-41952",
+  "download": "https://mestrelab.com/downloads/mnova/linux/Debian/13/mestrenova_17.0.1-41952_amd64.deb",
+  "package_sha256": "14583c90f53e4d4f6cf954072a17cc7e2357d7f793ebe6d17bf9178c938d2af3",
+  "library": "opt/MestReNova/lib/libNMRCommon.so",
+  "library_sha256": "ffb6f354d9c6e84d52825849a0f5648dd7a3f424f595a349ef45ebf382668e05",
+  "default_table_function": "_ZN16TNMRSolventTable18addDefaultSolventsEv",
+  "default_table_function_va": "0x413160",
+  "default_table_function_size": "0x2943",
+  "scope": "17 default reference solvents plus separate TMS standard. User-edited tables are not covered. No TFE or HFIP in the default table.",
+  "records": [
+    {
+      "name": "Acetic Acid-d4",
+      "virtual_address": "0x1e729d8",
+      "file_offset": 31926744
+    },
+    {
+      "name": "Acetone-d6",
+      "virtual_address": "0x1e729e7",
+      "file_offset": 31926759
+    },
+    {
+      "name": "Acetonitrile-d3",
+      "virtual_address": "0x1e729f2",
+      "file_offset": 31926770
+    },
+    {
+      "name": "Benzene-d6",
+      "virtual_address": "0x1e72a02",
+      "file_offset": 31926786
+    },
+    {
+      "name": "Chloroform-d",
+      "virtual_address": "0x1e72a0d",
+      "file_offset": 31926797
+    },
+    {
+      "name": "Cyclohexane-d12",
+      "virtual_address": "0x1e72a1a",
+      "file_offset": 31926810
+    },
+    {
+      "name": "Deuterium Oxide",
+      "virtual_address": "0x1e72a2a",
+      "file_offset": 31926826
+    },
+    {
+      "name": "N,N-Dimethylformamide-d7",
+      "virtual_address": "0x1e72a3a",
+      "file_offset": 31926842
+    },
+    {
+      "name": "Dimethyl Sulfoxide-d6",
+      "virtual_address": "0x1e72a53",
+      "file_offset": 31926867
+    },
+    {
+      "name": "1,4-Dioxane-d8",
+      "virtual_address": "0x1e72a69",
+      "file_offset": 31926889
+    },
+    {
+      "name": "Ethanol-d6",
+      "virtual_address": "0x1e72a78",
+      "file_offset": 31926904
+    },
+    {
+      "name": "Methanol-d4",
+      "virtual_address": "0x1e72a83",
+      "file_offset": 31926915
+    },
+    {
+      "name": "Methylene Chloride-d2",
+      "virtual_address": "0x1e72a8f",
+      "file_offset": 31926927
+    },
+    {
+      "name": "Pyridine-d5",
+      "virtual_address": "0x1e72aa5",
+      "file_offset": 31926949
+    },
+    {
+      "name": "Tetrahydrofuran-d8",
+      "virtual_address": "0x1e72ab1",
+      "file_offset": 31926961
+    },
+    {
+      "name": "Toluene-d8",
+      "virtual_address": "0x1e72ac4",
+      "file_offset": 31926980
+    },
+    {
+      "name": "Trifluoroacetic Acid-d",
+      "virtual_address": "0x1e72acf",
+      "file_offset": 31926991
+    },
+    {
+      "name": "TMS",
+      "virtual_address": "0x1e72ae6",
+      "file_offset": 31927014
+    }
+  ],
+  "constructor_records": 18,
+  "solvent_count_excluding_tms": 17,
+  "verification": "The entire addDefaultSolvents function directly constructs exactly these 18 entries. This establishes coverage of the default chemical-shift reference table only, not every solvent enumeration used by all Mnova plugins or user customizations.",
+  "scope_note": "TMS is a separate standard. Mnova table also includes HOD lines, which must not be treated as residual solvent lines. No installer or executable was run.",
+  "primary_manual": "https://mestrelab.com/downloads/mnova/manuals/latest/nmr-reference.html",
+  "disassembly_sha256": "f0febf067d03b82a7032fca2be607e7f8dbb2c02ad2dce823dbcb82336f05d6c",
+  "eurisotop_pdf": "https://www.eurisotop.com/sites/default/files/pdf/ressource_library/eurisotop_solvents_datachart_2018.pdf",
+  "eurisotop_sha256": "cea892faf84b3131107d4df9b4fe07867bd15e8ca67fa8a1790c99eeb4818ed7"
+}

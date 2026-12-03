@@ -91,14 +91,20 @@ struct Dataset: Codable {
     let input: Input
     let acquiredNucleus: NMRNucleus?
     let solvent: String?
+    let pulseProgram: String?
     private let observedMHz: Double?
 
     init(name: String, format: String, input: Input, nucleus: NMRNucleus? = nil,
-         solvent: String? = nil, observeMHz: Double? = nil) {
+         solvent: String? = nil, observeMHz: Double? = nil, pulseProgram: String? = nil) {
         self.name = name; self.format = format; self.input = input
         acquiredNucleus = nucleus; self.solvent = solvent; observedMHz = observeMHz
+        self.pulseProgram = pulseProgram
     }
     var nucleus: NMRNucleus { acquiredNucleus ?? .unknown }
+    var experimentKind: NMRExperimentKind {
+        NMRExperimentKind.identify(pulseProgram: pulseProgram ?? "", nucleus: nucleus, dimensions: 1)
+    }
+    var preservesEditedSigns: Bool { experimentKind == .dept || experimentKind == .apt }
     var observeMHz: Double? {
         if let observedMHz { return observedMHz }
         if case .fid(let fid) = input { return fid.mhz }
@@ -154,6 +160,9 @@ extension NMRProcessingOutput {
 
 func runProcessing(_ dataset: Dataset, _ settings: Settings,
                    action: NMRProcessingAction = .replay, cachedFFT: Spectrum? = nil) throws -> NMRProcessingOutput {
+    if dataset.preservesEditedSigns && (action == .phaseOnly || action == .phaseAndBaseline) {
+        throw NMRError("DEPT/APT 的正负峰包含碳型信息。请使用已处理的 1r 或手动调相，避免普通自动调相改变相对相位。")
+    }
     let input: NMRProcessingInput
     switch dataset.input {
     case .fid(let fid):

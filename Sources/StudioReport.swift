@@ -9,15 +9,24 @@ enum StudioReferences {
                          "c6d6":"C₆D₆", "acetone-d6":"丙酮-d₆", "cd3cn":"CD₃CN", "d2o":"D₂O",
                          "cd2cl2":"CD₂Cl₂", "thf-d8":"THF-d₈", "toluene-d8":"甲苯-d₈", "tfe-d3":"TFE-d₃"]
         for solvent in SolventReferences.all {
-            names[solvent.id] = formatted[solvent.id] ?? solvent.name
-            for name in solvent.aliases + [solvent.id, solvent.name] { aliases[NRTFA.key(name)] = solvent.id }
+            names[solvent.id] = formatted[solvent.id] ?? solvent.reportName
+            for name in solvent.names { aliases[NRTFA.key(name)] = solvent.id }
             lines.append(contentsOf: solvent.lines)
         }
-        try? NRTFA.install(displayByID: &names, aliasToID: &aliases, lines: &lines)
+        do { try NRTFA.install(displayByID: &names, aliasToID: &aliases, lines: &lines) }
+        catch { preconditionFailure("Invalid solvent catalog: \(error)") }
+        aliases["三氟乙酸"] = NRTFA.defaultID
+        // Accept Unicode subscripts, punctuation and Bruker spellings consistently.
+        // Ambiguous aliases deliberately remain unresolved.
+        var normalized = [String: Set<String>]()
+        for (alias, id) in aliases { normalized[SolventReferences.key(alias), default: []].insert(id) }
+        for (id, name) in names { normalized[SolventReferences.key(name), default: []].insert(id) }
+        let lookup = normalized.compactMapValues { $0.count == 1 ? $0.first : nil }
         let centers = Set(lines.filter { $0.nucleus == .carbon13 }.map(\.id))
+            .union(ExtendedSolventReferences.protonCenterIDs)
         let targets = lines.map { NRTarget.catalog($0, displayByID: names, centerIDs: centers,
-            conditionSensitiveIDs: ["d2o.proton.hdo", "tfe-d3.proton.oh"]) }
-        return (names: names, aliases: aliases, targets: targets)
+            conditionSensitiveIDs: ExtendedSolventReferences.conditionSensitiveIDs) }
+        return (names: names, aliases: lookup, targets: targets)
     }()
 
     static var targets: [NRTarget] { catalog.targets }
@@ -25,10 +34,28 @@ enum StudioReferences {
     // 溶剂目录，不是 targets（后者按参考线/核种/位点划分）。
     static let reportSolvents: [String] = catalog.names.keys.sorted().compactMap { catalog.names[$0] }
 
+    static let reportChoices: [(id: String, name: String)] = catalog.names.keys.sorted().compactMap { id in
+        catalog.names[id].map { (id: id, name: $0) }
+    }
+
+    static func choiceName(solventID: String) -> String {
+        if solventID == NRTFA.defaultID { return "三氟乙酸 · TFA-d" }
+        return SolventReferences.all.first { $0.id == solventID }?.name ?? catalog.names[solventID] ?? solventID
+    }
+
+    static func matches(solventID: String, query: String) -> Bool {
+        let q = SolventReferences.key(query)
+        guard !q.isEmpty else { return true }
+        let names = SolventReferences.all.first { $0.id == solventID }?.names
+            ?? (solventID == NRTFA.defaultID ? NRTFA.aliases : [])
+        return (names + [choiceName(solventID: solventID), catalog.names[solventID] ?? ""])
+            .contains { SolventReferences.key($0).contains(q) }
+    }
+
     static func solventID(_ raw: String?) -> String? {
         guard let raw else { return nil }
         let name = raw.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "<>")))
-        return catalog.aliases[NRTFA.key(name)]
+        return catalog.aliases[SolventReferences.key(name)]
     }
 
     static func solventName(_ raw: String?) -> String? {

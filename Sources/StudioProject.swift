@@ -15,6 +15,8 @@ struct StudioProject: Codable, Sendable {
     let peaks: NMRPeakFile?
     let referenceEdit: NRReferenceEdit?
     let textReport: NMRReportDraft?
+    let structureAssignments: StructureAssignmentDocument?
+    let carbonEditing: CarbonEditingSettings?
     let zoomLow: Double
     let zoomHigh: Double
 
@@ -57,10 +59,13 @@ struct StudioProject: Codable, Sendable {
          history: [OperationRecord] = [], reference: IntegrationReference? = nil,
          calibration: ShiftCalibrationRecord? = nil, analysis: NMRAnalysisRecord? = nil,
          traceKey: String? = nil, spectrumID: UUID? = nil, rawImport: StudioRawImport? = nil,
-         peaks: NMRPeakFile? = nil, referenceEdit: NRReferenceEdit? = nil, textReport: NMRReportDraft? = nil) throws {
-        self.version = 4
+         peaks: NMRPeakFile? = nil, referenceEdit: NRReferenceEdit? = nil, textReport: NMRReportDraft? = nil,
+         structureAssignments: StructureAssignmentDocument? = nil, carbonEditing: CarbonEditingSettings? = nil) throws {
+        self.version = 5
         self.spectrumID = spectrumID; self.rawImport = rawImport
         self.peaks = peaks; self.referenceEdit = referenceEdit; self.textReport = textReport
+        self.structureAssignments = structureAssignments; self.carbonEditing = carbonEditing
+        try structureAssignments?.validate()
         if let peaks { try peaks.validate(spectrumID: spectrumID?.uuidString ?? "") }
         self.calibration = calibration
         self.analysis = analysis
@@ -99,7 +104,7 @@ struct StudioProject: Codable, Sendable {
         let project = try decoder.decode(StudioProject.self, from: data)
 
         // Validate loaded project
-        guard (1...4).contains(project.version) else {
+        guard (1...5).contains(project.version) else {
             throw ValidationError.invalidVersion
         }
 
@@ -113,6 +118,7 @@ struct StudioProject: Codable, Sendable {
 
         try validateReference(project.reference, marks: project.marks)
         if let peaks = project.peaks { try peaks.validate(spectrumID: project.spectrumID?.uuidString ?? "") }
+        try project.structureAssignments?.validate()
         return project
     }
 

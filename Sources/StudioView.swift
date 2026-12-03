@@ -52,6 +52,17 @@ struct StudioView: View {
         .sheet(isPresented: $w.showStackPanel) {
             StudioStackManagerSheet(w: w).studioTheme()
         }
+        .sheet(isPresented: $w.showStructureAssignments) {
+            VStack(spacing: 0) {
+                HStack { Spacer(); Button("关闭") { w.showStructureAssignments = false }.keyboardShortcut(.cancelAction) }
+                    .padding([.top, .horizontal], 16)
+                StructureAssignmentView(document: Binding(get: { w.currentStructureAssignments }, set: { w.setStructureAssignments($0) }),
+                                        availablePeaks: w.availableStructurePeaks)
+            }.studioTheme()
+        }
+        .sheet(isPresented: $w.showCarbonEditing) {
+            CarbonEditingSheet(w: w).studioTheme()
+        }
         .alert("操作未完成", isPresented: Binding(
             get: { w.error != nil },
             set: { if !$0 { w.error = nil } }
@@ -621,6 +632,18 @@ private struct DocumentStudio: View {
                 }
                 .tint(!w.overlays.isEmpty ? colors.accent : nil)
                 .help("叠谱对比管理（⇧⌘L）")
+
+                Menu {
+                    Button("结构式关联归属…") { w.showStructureAssignments = true }
+                    Button("DEPT / APT 碳型辅助…") { w.showCarbonEditing = true }
+                        .disabled(w.dataset.nucleus != .carbon13 && !w.dataset.preservesEditedSigns)
+                    Divider()
+                    Button("打开二维谱…") { NMR2DWindowController.openPanel() }
+                } label: {
+                    Label("分析", systemImage: "atom").font(.system(size: 13, weight: .medium))
+                }
+                .fixedSize().disabled(w.busy || w.hasDraft)
+                .accessibilityIdentifier("studio.analysis")
 
                 // Advanced processing (Deep settings) button
                 Button {

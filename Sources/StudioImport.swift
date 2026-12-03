@@ -101,7 +101,12 @@ struct StudioImport: NMRAutoOpenHost {
     }
 
     func phaseEstimators(_ raw: Dataset, settings: Settings) -> [NMREstimator<Spectrum, StudioPhase>] {
-        [NMREstimator(id: "多峰自动调相") { signal, check in
+        if raw.preservesEditedSigns {
+            return [NMREstimator(id: "保留编辑碳谱相位") { _, _ in
+                throw NMRDeclined("DEPT/APT 请手动调相或打开已处理 1r；保留正负峰信息")
+            }]
+        }
+        return [NMREstimator(id: "多峰自动调相") { signal, check in
             try check()
             do {
                 let fit = try estimateSpectralPhase(signal, initialFirstOrder: settings.p1)
